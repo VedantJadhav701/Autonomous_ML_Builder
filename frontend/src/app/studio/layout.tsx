@@ -12,7 +12,8 @@ import {
   Settings, 
   LogOut,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Scale
 } from "lucide-react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
@@ -28,6 +29,7 @@ const NAV_ITEMS = [
   { label: "Clean Data", icon: Database, href: "/studio/clean" },
   { label: "Train Model", icon: Cpu, href: "/studio/train" },
   { label: "Results", icon: BarChart3, href: "/studio/visualize" },
+  { label: "Decisions", icon: Scale, href: "/studio/decisions" },
   { label: "Inference", icon: Zap, href: "/studio/inference" },
 ];
 

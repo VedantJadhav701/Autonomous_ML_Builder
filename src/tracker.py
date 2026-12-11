@@ -76,6 +76,16 @@ class ModelArtifactTracker:
         return pipeline, explainer
 
     @classmethod
+    def save_metadata(cls, metadata: Dict) -> None:
+        """Atomically rewrites the feature metadata (e.g. to attach a decision policy)."""
+        cls.initialize()
+        meta_path = os.path.join(cls.ARTIFACT_DIR, cls.METADATA_FILE)
+        tmp_path = meta_path + ".tmp"
+        with open(tmp_path, "w") as f:
+            json.dump(metadata, f, indent=2)
+        os.replace(tmp_path, meta_path)
+
+    @classmethod
     def load_metadata(cls) -> Optional[Dict]:
         """Loads the saved feature metadata, or returns None if not present."""
         meta_path = os.path.join(cls.ARTIFACT_DIR, cls.METADATA_FILE)

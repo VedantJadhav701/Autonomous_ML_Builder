@@ -24,3 +24,39 @@ class ExplainResponse(BaseModel):
 class FeedbackRequest(BaseModel):
     request_ids: List[str]
     truths: List[Any]
+
+
+# ── Decision engine ──────────────────────────────────────────────────────────
+from pydantic import Field
+
+_MONEY = dict(ge=0, le=1e12, allow_inf_nan=False)
+
+
+class DecisionParams(BaseModel):
+    """Business outcome values for a binary model; all amounts are positive magnitudes."""
+    job_id: str = Field(min_length=1, max_length=64)
+    event_class: str = Field(min_length=1, max_length=256,
+                             description="Label of the outcome to catch, e.g. '1' for default.")
+    value_tp: float = Field(0.0, **_MONEY, description="Gain when a real event is flagged.")
+    value_tn: float = Field(0.0, **_MONEY, description="Gain when a non-event is passed.")
+    cost_fp: float = Field(0.0, **_MONEY, description="Loss when a non-event is flagged.")
+    cost_fn: float = Field(0.0, **_MONEY, description="Loss when a real event is passed.")
+    volume: float = Field(1000.0, gt=0, le=1e12, allow_inf_nan=False,
+                          description="Cases per period, e.g. applications per month.")
+
+
+class ApplyPolicyRequest(DecisionParams):
+    threshold: float = Field(ge=0, le=1, allow_inf_nan=False)
+
+
+class DecisionItem(BaseModel):
+    request_id: str
+    event_probability: float
+    decision: str  # "act" | "pass"
+
+
+class DecideResponse(BaseModel):
+    decisions: List[DecisionItem]
+    event_class: str
+    threshold: float
+    message: str = "Success"

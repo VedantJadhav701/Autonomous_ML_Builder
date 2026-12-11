@@ -1,10 +1,14 @@
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 import pandas as pd
 import numpy as np
 import uuid, hashlib, json as json_lib, time, threading, io
 from typing import Optional
-from app.schemas import PredictionRequest, PredictionResponse, ExplainResponse, FeedbackRequest
+from app.schemas import (PredictionRequest, PredictionResponse, ExplainResponse, FeedbackRequest,
+                         DecisionParams, ApplyPolicyRequest, DecideResponse, DecisionItem)
 from src.tracker import ModelArtifactTracker
 from src.monitoring.logger import get_logger
 from src.monitoring.drift_detector import DriftDetector
@@ -21,6 +25,23 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+def _json_safe(obj):
+    """Replaces non-finite floats (inf/nan) so error payloads can always be serialised."""
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return str(obj)
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    return obj
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request, exc: RequestValidationError):
+    # FastAPI's default handler echoes the bad input back; an inf/nan input would make it crash with a 500.
+    return JSONResponse(status_code=422, content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
+
 
 @app.get("/")
 async def root():
@@ -42,6 +63,7 @@ except Exception as e:
     EXPLAINER = None
     MODEL_METADATA = None
 
+MODEL_LOCK = threading.Lock()
 EXPLAIN_CACHE: dict = {}
 MAX_CACHE_SIZE = 100
 
@@ -67,12 +89,41 @@ def _set_stage(job_id: str, step_idx: int):
     })
 
 
+def _build_decision_data(pipeline, X_test, y_test, is_regression: bool, target_mapping):
+    """
+    Captures held-out probabilities so the decision simulator can price thresholds later.
+    Returns (decision_data | None, reason | None, class_labels).
+    """
+    if is_regression:
+        return None, "The decision simulator needs a yes/no (binary) target. This model predicts a number.", []
+    try:
+        classes = list(pipeline.classes_)
+    except AttributeError:
+        return None, "This model does not expose its classes.", []
+    labels = [(target_mapping or {}).get(str(c), str(c)) for c in classes]
+    if len(classes) != 2:
+        return None, (f"The decision simulator needs a yes/no (binary) target. "
+                      f"This target has {len(classes)} classes."), labels
+    if not hasattr(pipeline, "predict_proba"):
+        return None, "This model cannot output probabilities.", labels
+    try:
+        proba = np.asarray(pipeline.predict_proba(X_test), dtype=float)
+    except Exception as ex:
+        logger.warning(f"predict_proba failed on holdout (decision simulator disabled): {ex}")
+        return None, "The model failed to output probabilities on the holdout set.", labels
+    y_arr = np.asarray(y_test)
+    if proba.shape != (len(y_arr), 2) or len(np.unique(y_arr)) != 2:
+        return None, "The holdout set does not contain both outcomes, so decisions cannot be priced.", labels
+    return {"y_true": y_arr, "proba": proba, "classes": classes, "labels": labels}, None, labels
+
+
 def _run_training(job_id: str, csv_bytes: bytes, target_col: str, task_type: str, aggressive: bool = False):
     """Background training thread — robust 6-stage pipeline for any dataset."""
     global PIPELINE, EXPLAINER, MODEL_METADATA
 
     JOBS[job_id] = {"stage": "Starting", "step": 0, "progress": 0,
-                    "status": "running", "result": None, "error": None}
+                    "status": "running", "result": None, "error": None,
+                    "start_time": JOBS.get(job_id, {}).get("start_time", time.time())}
     t_start = time.time()
 
     try:
@@ -200,6 +251,14 @@ def _run_training(job_id: str, csv_bytes: bytes, target_col: str, task_type: str
             tuned_pipeline, X_train, is_tree_model=is_tree
         )
 
+        # Holdout probabilities for the decision simulator (binary classification only)
+        decision_data, decision_reason, class_labels = _build_decision_data(
+            tuned_pipeline, X_test, y_test, is_regression, target_mapping
+        )
+        if decision_data is not None:
+            JOBS[job_id]["decision_data"] = decision_data
+        JOBS[job_id]["decision_reason"] = decision_reason
+
         # Feature importance via SHAP
         feature_importance: dict = {}
         try:
@@ -244,14 +303,16 @@ def _run_training(job_id: str, csv_bytes: bytes, target_col: str, task_type: str
         ModelArtifactTracker.save_pipeline(tuned_pipeline, explainer, metadata=metadata)
 
         # Hot-swap global inference state
-        PIPELINE = tuned_pipeline
-        EXPLAINER = explainer
-        MODEL_METADATA = metadata
-        EXPLAIN_CACHE.clear()
+        with MODEL_LOCK:
+            PIPELINE = tuned_pipeline
+            EXPLAINER = explainer
+            MODEL_METADATA = metadata
+            EXPLAIN_CACHE.clear()
         logger.info("Hot-swap complete — new model is live for inference.")
 
         elapsed = round(time.time() - t_start, 1)
         JOBS[job_id].update({
+            "pipeline": tuned_pipeline,  # set together with status so "done" always has a pipeline
             "stage": "Complete",
             "step": TOTAL_STEPS,
             "progress": 100,
@@ -266,11 +327,12 @@ def _run_training(job_id: str, csv_bytes: bytes, target_col: str, task_type: str
                 "n_samples": n_samples,
                 "n_features": n_features,
                 "aggressive": aggressive,
+                "decision_supported": decision_data is not None,
+                "decision_reason": decision_reason,
+                "class_labels": class_labels,
                 "suggestions": EvaluationEngine.generate_failure_analysis(df_raw, target_col, metrics) if aggressive and ((metrics.get("F1_Score") or 1) < 0.85 and (metrics.get("R2_Score") or 1) < 0.85) else [],
             },
         })
-        # Save pipeline in job for individual download
-        JOBS[job_id]["pipeline"] = tuned_pipeline
 
     except Exception as e:
         logger.error(f"Training job {job_id} failed: {e}", exc_info=True)
@@ -533,3 +595,115 @@ async def download_clean_data(job_id: str):
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'}
     )
+
+
+# ── Decision engine endpoints ────────────────────────────────────────────────
+
+def _decision_inputs(job_id: str, event_class: str):
+    """Resolves a finished job's holdout data for the chosen event class."""
+    if job_id not in JOBS:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    job = JOBS[job_id]
+    if job.get("status") != "done":
+        raise HTTPException(status_code=400, detail=f"Job not complete (status: {job.get('status')}).")
+    data = job.get("decision_data")
+    if data is None:
+        raise HTTPException(status_code=400,
+                            detail=job.get("decision_reason") or "Decision simulator is not available for this model.")
+    if event_class not in data["labels"]:
+        raise HTTPException(status_code=400,
+                            detail=f"event_class must be one of {data['labels']}.")
+    idx = data["labels"].index(event_class)
+    y_event = data["y_true"] == data["classes"][idx]
+    p_event = data["proba"][:, idx]
+    return job, y_event, p_event, idx
+
+
+def _cost_model(req: DecisionParams):
+    from src.decision_engine import CostModel
+    return CostModel(value_tp=req.value_tp, value_tn=req.value_tn,
+                     cost_fp=req.cost_fp, cost_fn=req.cost_fn, volume=req.volume)
+
+
+@app.post("/decision/simulate")
+async def decision_simulate(req: DecisionParams):
+    """Prices every decision threshold in money terms on the held-out set."""
+    from src.decision_engine import simulate, DecisionInputError
+    _, y_event, p_event, _ = _decision_inputs(req.job_id, req.event_class)
+    try:
+        result = simulate(y_event, p_event, _cost_model(req))
+    except DecisionInputError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"job_id": req.job_id, "event_class": req.event_class, **result}
+
+
+@app.post("/decision/policy")
+async def decision_apply_policy(req: ApplyPolicyRequest):
+    """Makes a threshold the live decision policy for the currently deployed model."""
+    global MODEL_METADATA
+    job, _, _, idx = _decision_inputs(req.job_id, req.event_class)
+    try:
+        _cost_model(req).validate()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    with MODEL_LOCK:
+        if job.get("pipeline") is None or job.get("pipeline") is not PIPELINE or MODEL_METADATA is None:
+            raise HTTPException(status_code=409,
+                                detail="This model is no longer the live model. Train it again or choose the latest run.")
+        policy = {
+            "job_id": req.job_id,
+            "event_class": req.event_class,
+            "event_index": idx,
+            "threshold": float(req.threshold),
+            "costs": {"value_tp": req.value_tp, "value_tn": req.value_tn,
+                      "cost_fp": req.cost_fp, "cost_fn": req.cost_fn, "volume": req.volume},
+            "applied_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        new_meta = {**MODEL_METADATA, "decision_policy": policy}
+        try:
+            ModelArtifactTracker.save_metadata(new_meta)
+        except Exception as e:
+            logger.error(f"Failed to persist decision policy: {e}", exc_info=True)
+            raise HTTPException(status_code=500, detail="Could not save the decision policy.")
+        MODEL_METADATA = new_meta
+    logger.info(f"Decision policy applied: flag '{req.event_class}' when P >= {req.threshold:.2f}")
+    return {"active": True, **policy}
+
+
+@app.get("/decision/policy")
+async def decision_get_policy():
+    policy = (MODEL_METADATA or {}).get("decision_policy")
+    if not policy:
+        return {"active": False}
+    return {"active": True, **policy}
+
+
+@app.post("/decide", response_model=DecideResponse)
+async def decide(request: PredictionRequest):
+    """Scores cases and returns act/pass decisions using the live decision policy."""
+    with MODEL_LOCK:
+        pipeline, meta = PIPELINE, MODEL_METADATA
+    if pipeline is None:
+        raise HTTPException(status_code=503, detail="No model loaded. Train a model first.")
+    policy = (meta or {}).get("decision_policy")
+    if not policy:
+        raise HTTPException(status_code=409, detail="No decision policy set. Apply one in the Decisions studio first.")
+    if not request.data:
+        raise HTTPException(status_code=400, detail="data must contain at least one case.")
+    df = pd.DataFrame([item.model_dump() for item in request.data])
+    try:
+        proba = np.asarray(pipeline.predict_proba(df), dtype=float)
+    except Exception as e:
+        logger.error(f"Decide error: {e}", exc_info=True)
+        raise HTTPException(status_code=400, detail=str(e))
+    idx = int(policy["event_index"])
+    if proba.ndim != 2 or proba.shape[1] <= idx:
+        raise HTTPException(status_code=500, detail="Live model does not match the decision policy.")
+    n = len(df)
+    ids = (request.request_ids if request.request_ids and len(request.request_ids) == n
+           else [str(uuid.uuid4()) for _ in range(n)])
+    t = float(policy["threshold"])
+    decisions = [DecisionItem(request_id=rid, event_probability=float(p),
+                              decision="act" if p >= t else "pass")
+                 for rid, p in zip(ids, proba[:, idx])]
+    return DecideResponse(decisions=decisions, event_class=policy["event_class"], threshold=t)
