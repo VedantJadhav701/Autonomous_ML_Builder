@@ -7,6 +7,7 @@ resources up through the owner, so another customer's ids simply look like they 
 
 import hashlib
 import io
+from starlette.concurrency import run_in_threadpool
 import json as json_lib
 import os
 import time
@@ -239,6 +240,42 @@ async def analyze_csv(file: UploadFile = File(...), user: Principal = Depends(re
     return {"suggested_target": DataProfiler.suggest_target_column(df), "columns": [str(c) for c in df.columns]}
 
 
+def _parse_columns(raw: str) -> list:
+    try:
+        v = json_lib.loads(raw or "[]")
+    except json_lib.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="exclude_columns must be a JSON list of column names.")
+    if not isinstance(v, list) or len(v) > 1000 or not all(isinstance(c, str) and len(c) <= 256 for c in v):
+        raise HTTPException(status_code=400, detail="exclude_columns must be a JSON list of column names.")
+    return v
+
+
+@app.post("/data-health")
+async def data_health(
+    file: UploadFile = File(...),
+    target_column: str = Form(..., min_length=1, max_length=256),
+    exclude_columns: str = Form("[]", max_length=20000),
+    user: Principal = Depends(require_user),
+):
+    """Checks an upload for leakage and data-quality problems before any training happens."""
+    if not (file.filename or "").lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Only CSV files are accepted.")
+    excluded = _parse_columns(exclude_columns)
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds 5 MB limit.")
+    if not raw.strip():
+        raise HTTPException(status_code=400, detail="The file is empty.")
+    try:
+        df = pd.read_csv(io.BytesIO(raw))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not read the CSV: {e}")
+    if df.shape[1] == 0:
+        raise HTTPException(status_code=400, detail="The CSV has no columns.")
+    from src.data_health import assess
+    return await run_in_threadpool(assess, df, target_column, excluded)
+
+
 @app.post("/train")
 async def start_training(
     file: UploadFile = File(...),
@@ -248,6 +285,7 @@ async def start_training(
     model_id: Optional[str] = Form(None),
     name: Optional[str] = Form(None, max_length=120),
     activate: str = Form("true"),
+    exclude_columns: str = Form("[]", max_length=20000),
     user: Principal = Depends(require_user),
 ):
     """Queues a training run. With model_id it adds a new version to that model; otherwise it creates a model."""
@@ -268,7 +306,8 @@ async def start_training(
     if STORE.count_active_jobs(user.owner_id) >= MAX_ACTIVE_JOBS_PER_OWNER:
         raise HTTPException(status_code=429, detail="You already have training jobs in progress. Wait for one to finish.")
 
-    params = {"target_column": target_column, "task_type": task_type, "aggressive": aggressive.lower() == "true",
+    excluded = _parse_columns(exclude_columns)
+    params = {"exclude_columns": excluded, "target_column": target_column, "task_type": task_type, "aggressive": aggressive.lower() == "true",
               "model_id": model_id, "name": name, "activate": activate.lower() != "false", "filename": file.filename}
     job_id = STORE.create_job(user.owner_id, params, model_id=model_id)
     try:

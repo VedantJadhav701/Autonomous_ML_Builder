@@ -28,6 +28,8 @@ interface StudioContextType {
   // Training State
   targetCol: string;
   setTargetCol: (t: string) => void;
+  excludedCols: string[];
+  setExcludedCols: (c: string[]) => void;
   suggestedTarget: string | null;
   setSuggestedTarget: (t: string | null) => void;
   jobId: string | null;
@@ -62,7 +64,18 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [csvHeaders, setCsvHeaders] = useState<string[]>([]);
   const [csvRows, setCsvRows] = useState<any[]>([]);
 
-  const [targetCol, setTargetCol] = useState("");
+  const [targetCol, setTargetColRaw] = useState("");
+  // Exclusions belong to one file + one target: for any other file or target they read as empty.
+  const [exclusion, setExclusion] = useState<{ file: File | null; target: string; cols: string[] }>(
+    { file: null, target: "", cols: [] });
+  const excludedCols = exclusion.file === csvBytes && exclusion.target === targetCol ? exclusion.cols : [];
+  const setExcludedCols = useCallback(
+    (cols: string[]) => setExclusion({ file: csvBytes, target: targetCol, cols }), [csvBytes, targetCol]);
+  // Choosing a different target throws the exclusions away for good (they must not come back on return).
+  const setTargetCol = useCallback((t: string) => {
+    setTargetColRaw(t);
+    setExclusion({ file: null, target: "", cols: [] });
+  }, []);
   const [suggestedTarget, setSuggestedTarget] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<any>(null);
@@ -129,6 +142,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
     form.append("file", csvBytes);
     form.append("target_column", targetCol);
     form.append("task_type", "auto");
+    form.append("exclude_columns", JSON.stringify(excludedCols));
     form.append("aggressive", aggressive.toString());
     // Same rule the Train page uses to show its picker: a stale choice for another target is ignored.
     const versionOf = models.find(m => m.id === trainModelId && m.target_col === targetCol);
@@ -185,7 +199,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   return (
     <StudioContext.Provider value={{
       csvBytes, setCsvBytes, csvHeaders, setCsvHeaders, csvRows, setCsvRows,
-      targetCol, setTargetCol, suggestedTarget, setSuggestedTarget,
+      targetCol, setTargetCol, excludedCols, setExcludedCols, suggestedTarget, setSuggestedTarget,
       jobId, jobStatus, results, trainErr, startTraining,
       models, refreshModels, selectedModelId, setSelectedModelId,
       trainModelId, setTrainModelId, newModelName, setNewModelName,

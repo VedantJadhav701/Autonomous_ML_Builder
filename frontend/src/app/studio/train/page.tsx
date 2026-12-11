@@ -4,6 +4,7 @@ import { Cpu, History, Play, CheckCircle2, Loader2, Sparkles } from "lucide-reac
 import { useStudio } from "../StudioContext";
 import { useRouter } from "next/navigation";
 import TerminalLoader from "@/components/TerminalLoader";
+import DataHealthPanel from "./DataHealthPanel";
 
 export default function TrainPage() {
   const {
@@ -72,6 +73,8 @@ export default function TrainPage() {
                     ))}
                   </select>
                 </div>
+
+                <DataHealthPanel />
 
                 <div className="space-y-3">
                   <label htmlFor="train-target-model" className="text-[10px] font-black uppercase tracking-widest text-zinc-500">Save as</label>

@@ -18,6 +18,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from src.data_health import assess
 from src.monitoring.drift_detector import DriftDetector
 from src.monitoring.logger import get_logger
 from src.store import Store
@@ -141,6 +142,16 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
         if target_col not in df_raw.columns:
             raise TrainingError(f"Target column '{target_col}' not found in CSV. Available: {list(df_raw.columns)}")
 
+        excluded = [c for c in dict.fromkeys(params.get("exclude_columns") or [])
+                    if isinstance(c, str) and c in df_raw.columns and c != target_col]
+        try:
+            data_health = assess(df_raw, target_col, exclude=excluded)
+        except Exception as ex:  # a diagnostic must never block training
+            logger.warning(f"Data health check failed (non-fatal): {ex}")
+            data_health = None
+        if excluded:
+            df_raw = df_raw.drop(columns=excluded)
+
         raw_target = df_raw[target_col].dropna()
         if len(raw_target) < 10:
             raise TrainingError("The target column has fewer than 10 non-empty values.")
@@ -243,6 +254,8 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
             "decision_reason": decision_reason,
             "class_labels": class_labels,
             "target_col": target_col,
+            "excluded_columns": excluded,
+            "data_health": data_health,
             "suggestions": (EvaluationEngine.generate_failure_analysis(df_raw, target_col, metrics)
                             if aggressive and (metrics.get("F1_Score") or 1) < 0.85 and (metrics.get("R2_Score") or 1) < 0.85
                             else []),
