@@ -1,64 +1,52 @@
 import os
-import requests
 import time
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
+
+import requests
+
+from src.monitoring._io import path_lock, read_json, write_json
 from src.monitoring.logger import get_logger
 
 logger = get_logger(__name__)
 
+MAX_HISTORY = 50
+ALERT_WINDOW_SEC = 60  # cooldown per (scope, title)
+_last_sent: Dict[Tuple[str, str], float] = {}
+
+
 class AlertManager:
-    """Manages system alerts via logs and optional webhooks for critical anomalies."""
-    
-    WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL")
-    _last_alerts = {} # Title -> timestamp cache for rate limiting
-    _history = [] # Last 50 alerts for the UI
-    ALERT_WINDOW_SEC = 60 # Cooldown period
+    """Alerts for ONE model version: persisted history (for the UI), spam suppression, optional webhook."""
 
-    @classmethod
-    def get_history(cls):
-        return cls._history
+    def __init__(self, directory: Path, label: str = ""):
+        self.path = Path(directory) / "alerts.json"
+        self.label = label
 
-    @classmethod
-    def send_alert(cls, title: str, message: str, level: str = "WARNING") -> None:
-        """Dispatches an alert with built-in spam suppression."""
+    def get_history(self) -> List[Dict[str, Any]]:
+        return read_json(self.path, [])
+
+    def send_alert(self, title: str, message: str, level: str = "WARNING") -> bool:
+        """Records and dispatches an alert. Returns False when suppressed by the cooldown."""
         now = time.time()
-        
-        # Log to internal history for the UI dashboard
-        cls._history.append({
-            "timestamp": now,
-            "title": title,
-            "message": message,
-            "level": level
-        })
-        if len(cls._history) > 50:
-            cls._history.pop(0)
+        scope = (str(self.path), title)
+        with path_lock(self.path):
+            if now - _last_sent.get(scope, 0.0) < ALERT_WINDOW_SEC:
+                logger.debug(f"Suppressing redundant alert '{title}' within {ALERT_WINDOW_SEC}s window.")
+                return False
+            _last_sent[scope] = now
+            history = read_json(self.path, [])
+            history.append({"timestamp": now, "title": title, "message": message, "level": level})
+            write_json(self.path, history[-MAX_HISTORY:])
 
-        if title in cls._last_alerts:
-            if now - cls._last_alerts[title] < cls.ALERT_WINDOW_SEC:
-                logger.debug(f"Suppressing redundant alert '{title}' within {cls.ALERT_WINDOW_SEC}s window.")
-                return
-        
-        cls._last_alerts[title] = now
         full_msg = f"[{level}] {title}: {message}"
-        
-        # 1. Log the alert
-        if level == "CRITICAL":
-            logger.critical(full_msg)
-        else:
-            logger.warning(full_msg)
-            
-        # 2. Fire webhook if configured
-        if cls.WEBHOOK_URL:
+        (logger.critical if level == "CRITICAL" else logger.warning)(full_msg)
+
+        webhook = os.getenv("ALERT_WEBHOOK_URL")
+        if webhook:
             try:
-                payload = {
-                    "text": full_msg,
-                    "title": title,
-                    "level": level,
-                    "system": "Autonomous_ML_Builder",
-                    "timestamp": now
-                }
-                requests.post(cls.WEBHOOK_URL, json=payload, timeout=5)
-                logger.info(f"Alert sent to webhook: {cls.WEBHOOK_URL}")
+                requests.post(webhook, json={"text": full_msg, "title": title, "level": level,
+                                             "system": "Autonomous_ML_Builder", "scope": self.label,
+                                             "timestamp": now}, timeout=5)
             except Exception as e:
                 logger.error(f"Failed to send webhook alert: {e}")
-        else:
-            logger.debug("No webhook URL configured. Alert restricted to local logs.")
+        return True

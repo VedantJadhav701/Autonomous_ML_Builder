@@ -16,6 +16,8 @@ class PredictionResponse(BaseModel):
     predictions: List[Any]
     request_ids: List[str]
     message: str = "Success"
+    model_id: Optional[str] = None
+    version_id: Optional[str] = None
 
 class ExplainResponse(BaseModel):
     explainability: List[Dict[str, Any]]
@@ -60,3 +62,12 @@ class DecideResponse(BaseModel):
     event_class: str
     threshold: float
     message: str = "Success"
+
+
+# ── Models, versions, keys ───────────────────────────────────────────────────
+class ActivateRequest(BaseModel):
+    version_id: str = Field(min_length=1, max_length=64)
+
+
+class CreateKeyRequest(BaseModel):
+    name: str = Field(default="API key", min_length=1, max_length=80)

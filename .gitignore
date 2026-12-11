@@ -22,3 +22,6 @@ models/*.pkl
 *.mov
 # Except the one in public
 !frontend/public/background_video.mov
+
+# Runtime data (registry database, uploads, trained model files)
+data/

@@ -33,7 +33,7 @@ def run_training_pipeline():
     explainer = EvaluationEngine.generate_shap_report(best_pipeline, X, is_tree_model=True)
     
     # 6. Save Baselines for Drift
-    DriftDetector.calculate_baselines(X)
+    DriftDetector("models").calculate_baselines(X)
     
     # 7. Serialize Unified Bundle
     ModelArtifactTracker.save_pipeline(best_pipeline, explainer)

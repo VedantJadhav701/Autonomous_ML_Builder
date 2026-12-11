@@ -1,90 +1,121 @@
-import pandas as pd
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 import numpy as np
-import json
-import os
-from typing import Dict, Any
-from scipy.stats import ks_2samp, chisquare
-from src.monitoring.logger import get_logger
+import pandas as pd
+from scipy.stats import chisquare, ks_2samp
+
+from src.monitoring._io import path_lock, read_json, write_json
 from src.monitoring.alerting import AlertManager
+from src.monitoring.logger import get_logger
 
 logger = get_logger(__name__)
 
+MIN_TEST_ROWS = 30        # below this a drift test is statistically meaningless
+WINDOW_ROWS = 1000        # rolling window of recent production inputs
+BASELINE_SAMPLE = 1000
+P_THRESHOLD = 0.05        # family-wise false-alarm rate; split across the features tested (Bonferroni)
+UNSEEN_MASS = 1e-3        # expected share given to categories never seen in training
+
+
 class DriftDetector:
-    """Calculates dataset baselines during training and monitors drift during inference via KS Tests."""
-    
-    BASELINE_FILE = "models/drift_baselines.json"
-    latest_p_values = {} # Feature -> p-value mapping for correlation analysis
-    
-    @classmethod
-    def calculate_baselines(cls, df: pd.DataFrame) -> None:
-        """Calculates statistical baselines and saves empirical samples for KS tests."""
-        baselines = {}
+    """Drift monitoring for ONE model version: baselines from training data vs. recent production inputs."""
+
+    def __init__(self, directory: Path, alerts: Optional[AlertManager] = None):
+        self.dir = Path(directory)
+        self.baseline_path = self.dir / "drift_baselines.json"
+        self.window_path = self.dir / "recent_inputs.json"
+        self.state_path = self.dir / "drift_state.json"
+        self.alerts = alerts or AlertManager(self.dir)
+
+    # ── training time ────────────────────────────────────────────────────────
+    def calculate_baselines(self, df: pd.DataFrame) -> None:
+        baselines: Dict[str, Any] = {}
         for col in df.columns:
-            if pd.api.types.is_numeric_dtype(df[col]):
-                # Downsample to max 1000 points to keep baseline file small (approx 4KB per feature)
-                sample_size = min(len(df), 1000)
-                samples = df[col].dropna().sample(n=sample_size, random_state=42).tolist()
-                baselines[col] = {
-                    "type": "numeric",
-                    "samples": samples
-                }
-            else:
-                # Store relative frequencies for chi-square testing
-                val_counts = df[col].value_counts(normalize=True).to_dict()
-                baselines[col] = {
-                    "type": "categorical",
-                    "frequencies": val_counts
-                }
-                
-        os.makedirs("models", exist_ok=True)
-        with open(cls.BASELINE_FILE, "w") as f:
-            json.dump(baselines, f)
-        logger.info(f"Drift baselines (Empirical Samples) explicitly serialized to {cls.BASELINE_FILE}.")
-
-    @classmethod
-    def check_drift(cls, input_df: pd.DataFrame) -> None:
-        """Compares incoming inference data against serialized baselines using KS-Test."""
-        if not os.path.exists(cls.BASELINE_FILE):
-            logger.warning("Drift baselines not found. Skipping drift detection.")
-            return
-
-        with open(cls.BASELINE_FILE, "r") as f:
-            baselines = json.load(f)
-            
-        for col in input_df.columns:
-            if col not in baselines:
-                logger.warning(f"Feature '{col}' not in training baseline! Upstream schema shift detected!")
+            series = df[col].dropna()
+            if len(series) == 0:
                 continue
-                
-            base_stats = baselines[col]
-            if base_stats["type"] == "numeric" and pd.api.types.is_numeric_dtype(input_df[col]):
-                incoming_samples = input_df[col].dropna().tolist()
-                baseline_samples = base_stats["samples"]
-                
-                if len(incoming_samples) > 0 and len(baseline_samples) > 0:
-                    stat, p_value = ks_2samp(baseline_samples, incoming_samples)
-                    cls.latest_p_values[col] = float(p_value)
-                    # p-value < 0.05 implies distributions are significantly different
-                    if p_value < 0.05:
-                        msg = f"Feature '{col}' failed KS-Test (p-value={p_value:.4f}). Distribution shift detected."
-                        AlertManager.send_alert("Numerical Drift Alert", msg)
-                        
-            elif base_stats["type"] == "categorical" and not pd.api.types.is_numeric_dtype(input_df[col]):
-                base_freqs = base_stats["frequencies"]
-                incoming_counts = input_df[col].value_counts().to_dict()
-                n = len(input_df[col].dropna())
-                
-                if n > 0:
-                    # Construct observed and expected counts
-                    obs = []
-                    exp = []
-                    # Evaluate based on known categories from baseline
-                    for cat, freq in base_freqs.items():
-                        obs.append(incoming_counts.get(cat, 0) + 1e-5) # small epsilon for completely unseen batch subset
-                        exp.append((freq * n) + 1e-5)
-                    
-                    stat, p_value = chisquare(f_obs=obs, f_exp=exp)
-                    cls.latest_p_values[col] = float(p_value)
-                    if p_value < 0.05:
-                        msg = f"Categorical Feature '{col}' failed Chi-Square Test (p-value={p_value:.4f}). Frequency shift detected."
-                        AlertManager.send_alert("Categorical Drift Alert", msg)
+            if pd.api.types.is_numeric_dtype(series):
+                samples = series.sample(n=min(len(series), BASELINE_SAMPLE), random_state=42).astype(float).tolist()
+                baselines[str(col)] = {"type": "numeric", "samples": samples}
+            else:
+                freqs = series.astype(str).value_counts(normalize=True).to_dict()
+                baselines[str(col)] = {"type": "categorical", "frequencies": {str(k): float(v) for k, v in freqs.items()}}
+        write_json(self.baseline_path, baselines)
+        logger.info(f"Drift baselines saved for {len(baselines)} features at {self.baseline_path}.")
+
+    # ── inference time ───────────────────────────────────────────────────────
+    def observe(self, df: pd.DataFrame) -> Optional[Dict[str, Any]]:
+        """Adds served inputs to the rolling window and tests the window once it is large enough."""
+        if df.empty:
+            return None
+        with path_lock(self.window_path):
+            window = read_json(self.window_path, [])
+            window.extend(df.astype(object).where(df.notna(), None).to_dict(orient="records"))
+            window = window[-WINDOW_ROWS:]
+            write_json(self.window_path, window)
+        if len(window) < MIN_TEST_ROWS:
+            return None
+        return self.check_drift(pd.DataFrame(window))
+
+    def check_drift(self, input_df: pd.DataFrame) -> Dict[str, Any]:
+        """Tests a batch against the baselines. Returns p-values per feature and what drifted."""
+        baselines = read_json(self.baseline_path, None)
+        result: Dict[str, Any] = {"p_values": {}, "drifted": [], "unknown_features": [], "n_rows": len(input_df)}
+        if not baselines:
+            logger.warning("Drift baselines not found. Skipping drift detection.")
+            return result
+        if len(input_df) < MIN_TEST_ROWS:
+            return result
+
+        for col in input_df.columns:
+            base = baselines.get(str(col))
+            if base is None:
+                result["unknown_features"].append(str(col))
+                continue
+            series = input_df[col].dropna()
+            if len(series) < MIN_TEST_ROWS:
+                continue
+            p_value: Optional[float] = None
+            if base["type"] == "numeric":
+                numeric = pd.to_numeric(series, errors="coerce").dropna()
+                if len(numeric) >= MIN_TEST_ROWS and base["samples"]:
+                    p_value = float(ks_2samp(base["samples"], numeric.astype(float).tolist()).pvalue)
+            else:
+                p_value = self._categorical_p(base["frequencies"], series.astype(str))
+            if p_value is None or not np.isfinite(p_value):
+                continue
+            result["p_values"][str(col)] = p_value
+
+        # Testing many features at p<0.05 each would raise false alarms on healthy data, so the threshold
+        # is divided by the number of features actually tested.
+        threshold = P_THRESHOLD / max(1, len(result["p_values"]))
+        result["threshold"] = threshold
+        result["drifted"] = [c for c, p in result["p_values"].items() if p < threshold]
+
+        for col in result["drifted"]:
+            kind = baselines[col]["type"]
+            self.alerts.send_alert(
+                "Numerical Drift Alert" if kind == "numeric" else "Categorical Drift Alert",
+                f"Feature '{col}' shifted from its training distribution (p-value={result['p_values'][col]:.4f}).")
+        if result["unknown_features"]:
+            logger.warning(f"Features not in training baseline: {result['unknown_features']}")
+        write_json(self.state_path, {"p_values": result["p_values"], "drifted": result["drifted"], "n_rows": result["n_rows"]})
+        return result
+
+    @staticmethod
+    def _categorical_p(base_freqs: Dict[str, float], values: pd.Series) -> Optional[float]:
+        counts = values.value_counts().to_dict()
+        n = int(sum(counts.values()))
+        if n == 0 or not base_freqs:
+            return None
+        cats: List[str] = list(base_freqs)
+        obs = [float(counts.get(c, 0)) for c in cats]
+        obs.append(float(n - sum(obs)))  # everything unseen in training goes to one extra bin
+        probs = np.array([base_freqs[c] for c in cats] + [0.0], dtype=float) * (1 - UNSEEN_MASS)
+        probs[-1] = UNSEEN_MASS
+        probs = probs / probs.sum()
+        return float(chisquare(f_obs=obs, f_exp=probs * n).pvalue)
+
+    def latest_state(self) -> Dict[str, Any]:
+        return read_json(self.state_path, {"p_values": {}, "drifted": [], "n_rows": 0})

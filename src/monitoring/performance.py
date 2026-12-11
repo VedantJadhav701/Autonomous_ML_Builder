@@ -1,126 +1,102 @@
-import os
-import json
-import numpy as np
 import time
-from typing import List, Any
-from sklearn.metrics import accuracy_score, f1_score
-from src.monitoring.logger import get_logger
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, mean_squared_error, r2_score
+
+from src.monitoring._io import path_lock, read_json, write_json
 from src.monitoring.alerting import AlertManager
 from src.monitoring.drift_detector import DriftDetector
-from typing import List, Any
+from src.monitoring.logger import get_logger
 
 logger = get_logger(__name__)
 
+MAX_STAGED = 10_000
+MAX_HISTORY = 10_000
+MIN_FOR_METRICS = 10
+F1_ALERT_BELOW = 0.5
+
+
 class PerformanceTracker:
-    """Tracks continuous model performance degradation via feedback loops."""
-    
-    FEEDBACK_FILE = "models/performance_log.json"
-    STAGING_FILE = "models/prediction_staging.json"
-    ANALYSIS_LOG = "models/analysis_log.json"
-    
-    @classmethod
-    def stage_predictions(cls, request_ids: List[str], predictions: List[Any]) -> None:
-        """Stores predictions in a staging area to await ground truth feedback."""
-        os.makedirs("models", exist_ok=True)
-        staging = {}
-        if os.path.exists(cls.STAGING_FILE):
-            with open(cls.STAGING_FILE, "r") as f:
-                staging = json.load(f)
-        
-        for rid, pred in zip(request_ids, predictions):
-            staging[rid] = pred
-            
-        # Limit staging size to 10k to prevent OOM
-        if len(staging) > 10000:
-            keys = list(staging.keys())
-            for key in keys[:-10000]:
-                staging.pop(key)
-                
-        with open(cls.STAGING_FILE, "w") as f:
-            json.dump(staging, f)
+    """Live performance tracking for ONE model version, from predictions later matched with real outcomes."""
 
-    @classmethod
-    def log_feedback(cls, request_ids: List[str], truths: List[Any]) -> None:
-        """Resolves staged predictions with truth feedback for performance metrics."""
-        os.makedirs("models", exist_ok=True)
-        
-        # Load staging
-        staging = {}
-        if os.path.exists(cls.STAGING_FILE):
-            with open(cls.STAGING_FILE, "r") as f:
-                staging = json.load(f)
-        
-        history = {"truths": [], "preds": []}
-        if os.path.exists(cls.FEEDBACK_FILE):
-            with open(cls.FEEDBACK_FILE, "r") as f:
-                history = json.load(f)
+    def __init__(self, directory: Path, task_type: str, alerts: Optional[AlertManager] = None,
+                 drift: Optional[DriftDetector] = None):
+        self.dir = Path(directory)
+        self.task_type = task_type
+        self.staging_path = self.dir / "prediction_staging.json"
+        self.history_path = self.dir / "performance_log.json"
+        self.analysis_path = self.dir / "analysis_log.json"
+        self.alerts = alerts or AlertManager(self.dir)
+        self.drift = drift or DriftDetector(self.dir, self.alerts)
 
-        resolved_count = 0
-        for rid, truth in zip(request_ids, truths):
-            if rid in staging:
-                history["truths"].append(truth)
-                history["preds"].append(staging.pop(rid))
-                resolved_count += 1
-        
-        if resolved_count == 0:
-            logger.warning("Feedback received but no matching request_ids found in staging!")
-            return
+    def stage_predictions(self, request_ids: List[str], predictions: List[Any]) -> None:
+        with path_lock(self.staging_path):
+            staging = read_json(self.staging_path, {})
+            for rid, pred in zip(request_ids, predictions):
+                staging[str(rid)] = pred
+            if len(staging) > MAX_STAGED:
+                for key in list(staging.keys())[:-MAX_STAGED]:
+                    staging.pop(key)
+            write_json(self.staging_path, staging)
 
-        # Enforce history limit
-        history["truths"] = history["truths"][-10000:]
-        history["preds"] = history["preds"][-10000:]
+    def log_feedback(self, request_ids: List[str], truths: List[Any]) -> Dict[str, Any]:
+        """Matches real outcomes to staged predictions. Returns how many matched and the running metrics."""
+        with path_lock(self.staging_path):
+            staging = read_json(self.staging_path, {})
+            history = read_json(self.history_path, {"truths": [], "preds": []})
+            resolved = 0
+            for rid, truth in zip(request_ids, truths):
+                rid = str(rid)
+                if rid in staging:
+                    history["truths"].append(truth)
+                    history["preds"].append(staging.pop(rid))
+                    resolved += 1
+            if resolved:
+                history["truths"] = history["truths"][-MAX_HISTORY:]
+                history["preds"] = history["preds"][-MAX_HISTORY:]
+                write_json(self.history_path, history)
+                write_json(self.staging_path, staging)
+        if resolved == 0:
+            logger.warning("Feedback received but no matching request_ids found in staging.")
+            return {"resolved": 0, "n_history": len(history["truths"]), "metrics": None}
+        metrics = self._running_metrics(history)
+        return {"resolved": resolved, "n_history": len(history["truths"]), "metrics": metrics}
 
-        with open(cls.FEEDBACK_FILE, "w") as f:
-            json.dump(history, f)
-            
-        with open(cls.STAGING_FILE, "w") as f:
-            json.dump(staging, f)
-            
-        logger.info(f"Resolved {resolved_count} predictions with feedback.")
-        cls._calculate_running_metrics(history)
-            
-    @classmethod
-    def _calculate_running_metrics(cls, history: dict) -> None:
-        """Calculates F1/Accuracy over the continuous time window to track degradation."""
+    def metrics(self) -> Optional[Dict[str, Any]]:
+        history = read_json(self.history_path, {"truths": [], "preds": []})
+        return self._running_metrics(history, alert=False)
+
+    def _running_metrics(self, history: Dict[str, List[Any]], alert: bool = True) -> Optional[Dict[str, Any]]:
+        n = len(history["truths"])
+        if n < MIN_FOR_METRICS:
+            return None
         try:
-            y_true = np.array(history["truths"])
-            y_pred = np.array(history["preds"])
-            
-            if len(y_true) < 10: # Avoid noise on small samples
-                return
-
-            acc = accuracy_score(y_true, y_pred)
-            f1 = f1_score(y_true, y_pred, average='weighted')
-            
-            logger.info(f"Running Performance Metrics (N={len(y_true)}): Accuracy={acc:.4f}, F1={f1:.4f}")
-            
-            # Log correlation between drift and performance
-            cls._log_correlation(float(acc), float(f1))
-
-            if f1 < 0.5:
-                msg = f"Running F1-Score crashed below 0.5 (Current={f1:.4f}). Model retraining strongly advised!"
-                AlertManager.send_alert("Model Performance Alert", msg, level="CRITICAL")
+            if self.task_type == "regression":
+                y, p = np.asarray(history["truths"], dtype=float), np.asarray(history["preds"], dtype=float)
+                metrics = {"n": n, "MAE": float(mean_absolute_error(y, p)),
+                           "RMSE": float(np.sqrt(mean_squared_error(y, p))), "R2_Score": float(r2_score(y, p))}
+            else:
+                y = np.asarray([str(t) for t in history["truths"]])
+                p = np.asarray([str(t) for t in history["preds"]])
+                metrics = {"n": n, "accuracy": float(accuracy_score(y, p)),
+                           "F1_Score": float(f1_score(y, p, average="weighted"))}
         except Exception as e:
             logger.error(f"Failed to calculate running metrics: {e}")
+            return None
+        if alert:
+            self._log_correlation(metrics)
+            if metrics.get("F1_Score") is not None and metrics["F1_Score"] < F1_ALERT_BELOW:
+                self.alerts.send_alert(
+                    "Model Performance Alert",
+                    f"Running F1-Score fell below {F1_ALERT_BELOW} (current={metrics['F1_Score']:.4f}). Retraining is advised.",
+                    level="CRITICAL")
+        return metrics
 
-    @classmethod
-    def _log_correlation(cls, acc: float, f1: float) -> None:
-        """Saves unified snapshot of system intelligence (Drift vs. Performance)."""
-        snapshot = {
-            "timestamp": time.time(),
-            "performance": {"accuracy": acc, "f1": f1},
-            "drift_p_values": DriftDetector.latest_p_values
-        }
-        
-        history = []
-        if os.path.exists(cls.ANALYSIS_LOG):
-            with open(cls.ANALYSIS_LOG, "r") as f:
-                history = json.load(f)
-        
-        history.append(snapshot)
-        history = history[-100:] # Keep last 100 snapshots
-        
-        with open(cls.ANALYSIS_LOG, "w") as f:
-            json.dump(history, f, indent=4)
-        
-        logger.info(f"Drift-Performance correlation snapshot saved to {cls.ANALYSIS_LOG}")
+    def _log_correlation(self, metrics: Dict[str, Any]) -> None:
+        with path_lock(self.analysis_path):
+            log = read_json(self.analysis_path, [])
+            log.append({"timestamp": time.time(), "performance": metrics,
+                        "drift_p_values": self.drift.latest_state().get("p_values", {})})
+            write_json(self.analysis_path, log[-100:])

@@ -17,6 +17,10 @@ COPY src/ src/
 COPY app/ app/
 COPY models/ models/
 
+# Persistent data (registry, uploads, trained models). Mount a volume at /data in production.
+ENV DATA_DIR=/data
+RUN mkdir -p /data && chmod 777 /data
+
 # Expose FastAPI port
 EXPOSE 8000
 
