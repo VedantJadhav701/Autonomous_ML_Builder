@@ -76,16 +76,26 @@ graph TD
 
 ### 🐍 **Local Engine Setup**
 ```bash
-# Clone the repository
 git clone https://github.com/VedantJadhav701/Autonomous_ML_Builder.git
-
-# Install backend dependencies
-cd backend
+cd Autonomous_ML_Builder
 pip install -r requirements.txt
 
-# Launch the FastAPI Engine
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+# Local development: skip sign-in (every request is treated as one local user)
+AUTH_MODE=disabled uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
+
+In production the engine verifies Supabase sign-in tokens and keeps every customer's models separate.
+Copy `.env.example` and set `SUPABASE_JWT_SECRET` (or `SUPABASE_URL`), `DATA_DIR` (a **persistent volume**: it
+holds the registry database and trained models) and `ALLOWED_ORIGINS`. Without auth configured the engine
+refuses requests instead of serving them openly.
+
+```bash
+pip install -r requirements-dev.txt && pytest      # 100+ tests, including two-user isolation checks
+```
+
+**Calling a model from your own app:** create an API key on the *Models* page (it can only run predictions on
+that one model), then `POST /predict` with the header `X-API-Key: ask_...`. Models are versioned, and you can roll
+back from the same page.
 
 ### ⚛️ **Frontend Dashboard Setup**
 ```bash

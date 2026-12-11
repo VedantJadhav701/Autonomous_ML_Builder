@@ -158,6 +158,7 @@ def test_api_keys(store):
     assert store.find_api_key(plain) is not None
     assert store.revoke_api_key(A, rec["id"]) is True
     assert store.find_api_key(plain) is None
+    assert store.list_api_keys(A, m["id"]) == []  # revoked keys disappear from the list
     assert store.revoke_api_key(A, rec["id"]) is False  # already revoked
 
 

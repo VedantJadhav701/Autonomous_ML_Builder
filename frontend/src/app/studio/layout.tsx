@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { 
   LayoutDashboard, 
   Database, 
@@ -13,7 +14,9 @@ import {
   LogOut,
   ChevronLeft,
   ChevronRight,
-  Scale
+  Scale,
+  Boxes,
+  Loader2
 } from "lucide-react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
@@ -30,12 +33,52 @@ const NAV_ITEMS = [
   { label: "Train Model", icon: Cpu, href: "/studio/train" },
   { label: "Results", icon: BarChart3, href: "/studio/visualize" },
   { label: "Decisions", icon: Scale, href: "/studio/decisions" },
+  { label: "Models", icon: Boxes, href: "/studio/models" },
   { label: "Inference", icon: Zap, href: "/studio/inference" },
 ];
 
 export default function StudioLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
+
+  // The engine needs a signed-in user. Without Supabase keys (local dev, engine run with AUTH_MODE=disabled) the gate is off.
+  const [signedIn, setSignedIn] = useState(false);
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    supabase.auth.getSession().then(({ data }) => {
+      if (data.session) setSignedIn(true);
+      else router.replace("/login");
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      setSignedIn(Boolean(session));
+      if (!session) router.replace("/login");
+    });
+    return () => sub.subscription.unsubscribe();
+  }, [router]);
+  const allowed = !isSupabaseConfigured || signedIn;
+
+  const signOut = async () => {
+    if (isSupabaseConfigured) {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        // Offline or the identity provider is down: it could not be told, but this browser must still forget
+        // the session, otherwise "Sign Out" would silently leave you signed in.
+        Object.keys(window.localStorage)
+          .filter(k => k.startsWith("sb-") && k.endsWith("-auth-token"))
+          .forEach(k => window.localStorage.removeItem(k));
+      }
+    }
+    router.push("/");
+  };
+
+  if (!allowed) {
+    return (
+      <div className="h-screen bg-[#0a0a0a] text-zinc-500 flex items-center justify-center gap-3 text-sm font-bold">
+        <Loader2 className="w-4 h-4 animate-spin" /> Checking your session…
+      </div>
+    );
+  }
 
   // Calculate next step
   const currentIndex = NAV_ITEMS.findIndex(item => item.href === pathname);
@@ -94,10 +137,10 @@ export default function StudioLayout({ children }: { children: React.ReactNode }
             <Settings className="w-5 h-5 group-hover:text-white" />
             {!collapsed && <span className="text-sm font-bold">Settings</span>}
           </button>
-          <Link href="/" className="flex items-center gap-3 px-3 w-full h-11 rounded-xl text-red-400/70 hover:bg-red-500/10 hover:text-red-400 transition-all group">
+          <button type="button" onClick={signOut} className="flex items-center gap-3 px-3 w-full h-11 rounded-xl text-red-400/70 hover:bg-red-500/10 hover:text-red-400 transition-all group">
             <LogOut className="w-5 h-5" />
             {!collapsed && <span className="text-sm font-bold">Sign Out</span>}
-          </Link>
+          </button>
         </div>
 
         {/* Collapse Toggle */}

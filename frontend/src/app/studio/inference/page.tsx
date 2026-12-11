@@ -4,10 +4,11 @@ import { Zap, Search, Play, Loader2, Sparkles, AlertTriangle } from "lucide-reac
 import { useEffect, useState, useCallback } from "react";
 import { useStudio } from "../StudioContext";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "https://vedantjadhav701-autostack-engine.hf.space";
+import { apiFetch } from "@/lib/api";
 
 export default function InferencePage() {
-  const { health } = useStudio();
+  const { health, selectedModelId } = useStudio();
+  const modelQuery = selectedModelId ? `?model_id=${encodeURIComponent(selectedModelId)}` : "";
   const [metadata, setMetadata] = useState<any>(null);
   const [formData, setFormData] = useState<Record<string, any>>({});
   const [prediction, setPrediction] = useState<any>(null);
@@ -16,7 +17,7 @@ export default function InferencePage() {
 
   const fetchMetadata = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/metadata`);
+      const res = await apiFetch(`/metadata${modelQuery}`);
       if (res.ok) {
         const data = await res.json();
         setMetadata(data);
@@ -33,7 +34,7 @@ export default function InferencePage() {
     } finally {
       setMetadataLoading(false);
     }
-  }, []);
+  }, [modelQuery]);
 
   useEffect(() => {
     fetchMetadata();
@@ -42,7 +43,7 @@ export default function InferencePage() {
   const handlePredict = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/predict`, {
+      const res = await apiFetch(`/predict${modelQuery}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ data: [formData] })

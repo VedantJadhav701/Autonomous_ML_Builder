@@ -5,7 +5,8 @@ import { Scale, AlertTriangle, CheckCircle2, Loader2, Rocket, Info, Copy, Check 
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine, ReferenceDot,
 } from "recharts";
-import { useStudio, API_BASE } from "../StudioContext";
+import { useStudio } from "../StudioContext";
+import { API_BASE, apiFetch, errorMessage } from "@/lib/api";
 
 // ── Types mirroring the /decision/simulate response ─────────────────────────
 
@@ -119,17 +120,14 @@ export default function DecisionsPage() {
     const ctrl = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`${API_BASE}/decision/simulate`, {
+        const res = await apiFetch("/decision/simulate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ job_id: jobId, event_class: eventClass, ...values }),
           signal: ctrl.signal,
         });
         const body = await res.json().catch(() => null);
-        if (!res.ok) {
-          const detail = body?.detail;
-          throw new Error(typeof detail === "string" ? detail : `Simulation failed (HTTP ${res.status}).`);
-        }
+        if (!res.ok) throw new Error(errorMessage(body, res.status, "Simulation failed"));
         setSim({ key: requestKey, data: body as Simulation });
         setSimError(null);
       } catch (e) {
@@ -173,23 +171,25 @@ export default function DecisionsPage() {
     const key = applyKey;
     setApply({ key, status: "saving", message: "" });
     try {
-      const res = await fetch(`${API_BASE}/decision/policy`, {
+      const res = await apiFetch("/decision/policy", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ job_id: jobId, event_class: eventClass, threshold: selected.threshold, ...values }),
       });
       const body = await res.json().catch(() => null);
-      if (!res.ok) {
-        const detail = body?.detail;
-        throw new Error(typeof detail === "string" ? detail : `Could not apply the policy (HTTP ${res.status}).`);
-      }
-      setApply({ key, status: "done", message: `Live: flag "${eventClass}" when its probability is ${selected.threshold.toFixed(2)} or higher.` });
+      if (!res.ok) throw new Error(errorMessage(body, res.status, "Could not apply the policy"));
+      setApply({
+        key, status: "done",
+        message: body?.live
+          ? `Live: flag "${eventClass}" when its probability is ${selected.threshold.toFixed(2)} or higher.`
+          : `Saved for this version, but a different version is live. Make this version live on the Models page for the policy to take effect.`,
+      });
     } catch (e) {
       setApply({ key, status: "error", message: e instanceof Error ? e.message : "Could not apply the policy." });
     }
   };
 
-  const curlExample = `curl -X POST ${API_BASE}/decide \\\n  -H "Content-Type: application/json" \\\n  -d '{"data": [{ ...one case, same columns as training... }]}'`;
+  const curlExample = `curl -X POST ${API_BASE}/decide${results?.model_id ? `?model_id=${results.model_id}` : ""} \\\n  -H "X-API-Key: <your key from the Models page>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"data": [{ ...one case, same columns as training... }]}'`;
 
   // ── Empty / unsupported states ──
   if (!results) {

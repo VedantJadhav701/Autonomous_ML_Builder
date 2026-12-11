@@ -1,5 +1,7 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { ArrowLeft, CheckCircle2, XCircle, AlertTriangle, RefreshCcw, Upload, Activity, ChevronRight } from "lucide-react";
@@ -55,7 +57,6 @@ function ConfusionMatrix({ labels, matrix }: { labels: string[], matrix: number[
   );
 }
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
 const C = {
   bg: "#0a0a0a", card: "rgba(255,255,255,0.02)", border: "rgba(255,255,255,0.08)",
@@ -84,7 +85,7 @@ export default function AppDashboard() {
   const poll = useCallback(async () => {
     const t0 = Date.now();
     try {
-      const [hRes, aRes] = await Promise.all([fetch(`${API_BASE}/health`), fetch(`${API_BASE}/alerts`)]);
+      const [hRes, aRes] = await Promise.all([apiFetch(`/health`), apiFetch(`/alerts`)]);
       setLatency(Date.now() - t0);
       if (hRes.ok) setHealth(await hRes.json());
       if (aRes.ok) { const ad = await aRes.json(); setAlerts(ad.alerts || []); }
@@ -197,7 +198,7 @@ function TrainMode({ alerts, onSwitchToInfer }: { alerts: any[]; onSwitchToInfer
       // Autonomous Target Detection
       const form = new FormData();
       form.append("file", f);
-      fetch(`${API_BASE}/analyze-csv`, { method: "POST", body: form })
+      apiFetch(`/analyze-csv`, { method: "POST", body: form })
         .then(r => r.json())
         .then(data => {
           if (data.suggested_target) {
@@ -232,7 +233,7 @@ function TrainMode({ alerts, onSwitchToInfer }: { alerts: any[]; onSwitchToInfer
     form.append("aggressive", aggressive.toString());
 
     try {
-      const res = await fetch(`${API_BASE}/train`, { method: "POST", body: form });
+      const res = await apiFetch(`/train`, { method: "POST", body: form });
       if (!res.ok) { 
         const e = await res.json(); 
         const msg = typeof e.detail === 'string' ? e.detail : JSON.stringify(e.detail);
@@ -244,12 +245,12 @@ function TrainMode({ alerts, onSwitchToInfer }: { alerts: any[]; onSwitchToInfer
       // Poll /status every 1.5s
       pollRef.current = setInterval(async () => {
         try {
-          const sRes = await fetch(`${API_BASE}/status/${job_id}`);
+          const sRes = await apiFetch(`/status/${job_id}`);
           const s = await sRes.json();
           setJobStatus(s);
           if (s.status === "done") {
             clearInterval(pollRef.current!);
-            const rRes = await fetch(`${API_BASE}/results/${job_id}`);
+            const rRes = await apiFetch(`/results/${job_id}`);
             setResults(await rRes.json());
             setStep("results");
           } else if (s.status === "failed") {
@@ -431,8 +432,8 @@ function TrainMode({ alerts, onSwitchToInfer }: { alerts: any[]; onSwitchToInfer
               ) && <BoostBtn onClick={() => startTraining(true)} />}
               
               <GhostBtn label="⟲ Train New Dataset" onClick={handleReset} />
-              <DownloadBtn format="joblib" modelName={results.model_name} taskType={results.task_type} />
-              <DownloadBtn format="pkl" modelName={results.model_name} taskType={results.task_type} />
+              <DownloadBtn jobId={jobId} format="joblib" modelName={results.model_name} taskType={results.task_type} />
+              <DownloadBtn jobId={jobId} format="pkl" modelName={results.model_name} taskType={results.task_type} />
               <PrimaryBtn label="⚡ Switch to Inference →" onClick={onSwitchToInfer} />
             </div>
           </div>
@@ -534,7 +535,7 @@ function InferMode({ alerts, onSwitchToTrain, isActive }: { alerts: any[]; onSwi
 
   const fetchMetadata = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/metadata`);
+      const res = await apiFetch(`/metadata`);
       if (!res.ok) return;
       const meta: Metadata = await res.json();
       setMetadata(meta);
@@ -560,7 +561,7 @@ function InferMode({ alerts, onSwitchToTrain, isActive }: { alerts: any[]; onSwi
     const iv = setInterval(() => {
       retries++;
       if (retries > 10) { clearInterval(iv); return; }
-      fetch(`${API_BASE}/metadata`)
+      apiFetch(`/metadata`)
         .then(r => r.json())
         .then((meta: Metadata) => {
           if (meta.available) {
@@ -586,8 +587,8 @@ function InferMode({ alerts, onSwitchToTrain, isActive }: { alerts: any[]; onSwi
       const body = JSON.stringify({ data: [formData] });
       const h = { "Content-Type": "application/json" };
       const [pRes, sRes] = await Promise.all([
-        fetch(`${API_BASE}/predict`, { method: "POST", headers: h, body }),
-        fetch(`${API_BASE}/explain`, { method: "POST", headers: h, body }),
+        apiFetch(`/predict`, { method: "POST", headers: h, body }),
+        apiFetch(`/explain`, { method: "POST", headers: h, body }),
       ]);
       if (pRes.ok) setPrediction(await pRes.json());
       if (sRes.ok) { const sd = await sRes.json(); if (sd.explainability?.[0]) { setShap(sd.explainability[0]); setActiveTab("shap"); } }
@@ -597,7 +598,7 @@ function InferMode({ alerts, onSwitchToTrain, isActive }: { alerts: any[]; onSwi
   const handleFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await fetch(`${API_BASE}/feedback`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ request_ids: [feedbackId], truths: [Number(feedbackLabel)] }) });
+      const res = await apiFetch(`/feedback`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ request_ids: [feedbackId], truths: [Number(feedbackLabel)] }) });
       setFeedbackMsg(res.ok ? "success" : "error");
     } catch { setFeedbackMsg("error"); }
   };
@@ -908,15 +909,15 @@ function GhostBtn({ label, onClick, type }: { label: string; onClick?: () => voi
   );
 }
 
-function DownloadBtn({ format, modelName, taskType }: { format: "joblib" | "pkl"; modelName: string; taskType: string }) {
+function DownloadBtn({ jobId, format, modelName, taskType }: { jobId: string | null; format: "joblib" | "pkl"; modelName: string; taskType: string }) {
   const [hov, setHov] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
   const handleDownload = async () => {
     setDownloading(true);
     try {
-      const url = `${API_BASE}/download-model?format=${format}`;
-      const res = await fetch(url);
+      if (!jobId) return;
+      const res = await apiFetch(`/download-model/${jobId}?format=${format}`);
       if (!res.ok) { alert("Download failed: " + (await res.text())); return; }
       const blob = await res.blob();
       const a = document.createElement("a");

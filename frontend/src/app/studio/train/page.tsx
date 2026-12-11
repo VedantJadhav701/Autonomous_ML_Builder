@@ -6,8 +6,14 @@ import { useRouter } from "next/navigation";
 import TerminalLoader from "@/components/TerminalLoader";
 
 export default function TrainPage() {
-  const { csvBytes, csvHeaders, targetCol, setTargetCol, suggestedTarget, startTraining, jobStatus, results, trainErr } = useStudio();
+  const {
+    csvBytes, csvHeaders, targetCol, setTargetCol, suggestedTarget, startTraining, jobStatus, results, trainErr,
+    models, trainModelId, setTrainModelId, newModelName, setNewModelName,
+  } = useStudio();
   const router = useRouter();
+  // A new version must predict the same column as its model, so only offer models that match.
+  const compatibleModels = models.filter(m => m.target_col === targetCol);
+  const chosenModelId = compatibleModels.some(m => m.id === trainModelId) ? trainModelId : null;
 
   const isRunning = jobStatus?.status === "running" || jobStatus?.status === "queued";
 
@@ -65,6 +71,36 @@ export default function TrainPage() {
                       <option key={h} value={h} className="bg-zinc-900">{h} {h === suggestedTarget ? "★ Recommended" : ""}</option>
                     ))}
                   </select>
+                </div>
+
+                <div className="space-y-3">
+                  <label htmlFor="train-target-model" className="text-[10px] font-black uppercase tracking-widest text-zinc-500">Save as</label>
+                  <select
+                    id="train-target-model"
+                    value={chosenModelId ?? ""}
+                    onChange={(e) => setTrainModelId(e.target.value || null)}
+                    className="w-full h-12 px-5 bg-white/[0.03] border border-white/10 rounded-2xl text-sm font-bold focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer"
+                  >
+                    <option value="" className="bg-zinc-900">A new model</option>
+                    {compatibleModels.map(m => (
+                      <option key={m.id} value={m.id} className="bg-zinc-900">
+                        New version of &quot;{m.name}&quot; (now v{m.active_version_no ?? "–"})
+                      </option>
+                    ))}
+                  </select>
+                  {!chosenModelId && (
+                    <input
+                      value={newModelName}
+                      onChange={(e) => setNewModelName(e.target.value)}
+                      maxLength={120}
+                      placeholder={`Model name (default: ${targetCol || "target"} model)`}
+                      aria-label="New model name"
+                      className="w-full h-11 px-4 bg-white/[0.03] border border-white/10 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  )}
+                  {chosenModelId && (
+                    <p className="text-[11px] text-zinc-500">The new version goes live as soon as it finishes. You can roll back on the Models page.</p>
+                  )}
                 </div>
 
                 {jobStatus && (

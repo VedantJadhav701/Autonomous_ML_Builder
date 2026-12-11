@@ -8,7 +8,7 @@ import {
   ScatterChart, Scatter, CartesianGrid, ZAxis
 } from "recharts";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "https://vedantjadhav701-autostack-engine.hf.space";
+import { API_BASE } from "@/lib/api";
 
 // ── Shared Sub-components (Duplicated for standalone use) ──
 
@@ -56,7 +56,7 @@ function ConfusionMatrix({ labels, matrix }: { labels: string[], matrix: number[
 }
 
 export default function PublicReportPage() {
-  const { jobId } = useParams();
+  const { jobId: token } = useParams(); // the URL segment is now an unguessable share token
   const [results, setResults] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -64,8 +64,8 @@ export default function PublicReportPage() {
   useEffect(() => {
     async function fetchResults() {
       try {
-        const res = await fetch(`${API_BASE}/results/${jobId}`);
-        if (!res.ok) throw new Error("Report not found or expired.");
+        const res = await fetch(`${API_BASE}/public/report/${encodeURIComponent(String(token))}`);
+        if (!res.ok) throw new Error("This report link is invalid or was revoked.");
         setResults(await res.json());
       } catch (err: any) {
         setError(err.message);
@@ -73,8 +73,8 @@ export default function PublicReportPage() {
         setLoading(false);
       }
     }
-    if (jobId) fetchResults();
-  }, [jobId]);
+    if (token) fetchResults();
+  }, [token]);
 
   if (loading) return (
     <div className="min-h-screen bg-[#0a0a0a] flex items-center justify-center">
@@ -108,7 +108,7 @@ export default function PublicReportPage() {
              <img src="/logo.png" alt="AutoStack" className="w-12 h-12 object-contain" />
              <div className="space-y-1">
                 <h1 className="text-3xl font-black italic tracking-tight uppercase">Public Model Audit</h1>
-                <p className="text-zinc-500 text-sm font-medium italic uppercase tracking-widest">Job ID: {jobId}</p>
+                <p className="text-zinc-500 text-sm font-medium italic uppercase tracking-widest">Shared report{results?.model_name ? ` · ${results.model_name}` : ""}</p>
              </div>
           </div>
           <div className="px-5 py-2 rounded-xl bg-blue-600/10 border border-blue-600/20 flex items-center gap-3">

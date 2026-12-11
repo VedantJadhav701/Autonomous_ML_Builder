@@ -378,9 +378,10 @@ class Store:
             c.execute("UPDATE api_keys SET last_used_at=? WHERE id=?", (_now(), key_id))
 
     def list_api_keys(self, owner_id: str, model_id: str) -> List[Dict[str, Any]]:
+        """Active keys only: a revoked key is dead and is not shown as if it were usable."""
         with self._conn() as c:
-            rows = c.execute("SELECT * FROM api_keys WHERE owner_id=? AND model_id=? ORDER BY created_at DESC",
-                             (owner_id, model_id)).fetchall()
+            rows = c.execute("SELECT * FROM api_keys WHERE owner_id=? AND model_id=? AND revoked_at IS NULL "
+                             "ORDER BY created_at DESC", (owner_id, model_id)).fetchall()
         return [self._public_key(dict(r)) for r in rows]
 
     def revoke_api_key(self, owner_id: str, key_id: str) -> bool:

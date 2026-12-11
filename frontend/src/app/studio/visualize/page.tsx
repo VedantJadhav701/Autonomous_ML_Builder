@@ -3,6 +3,7 @@
 import React from "react";
 import { Database, Zap, Sparkles, BarChart3, LineChart, PieChart, Info, AlertCircle, CheckCircle2, TrendingUp, Activity, Download, FileJson, Share2, Link as LinkIcon, Check } from "lucide-react";
 import { useStudio } from "../StudioContext";
+import { apiFetch, downloadFile, errorMessage } from "@/lib/api";
 import { useRouter } from "next/navigation";
 import { 
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell,
@@ -60,16 +61,34 @@ function ConfusionMatrix({ labels, matrix }: { labels: string[], matrix: number[
 export default function VisualizePage() {
   const { results, jobId } = useStudio();
   const [copied, setCopied] = React.useState(false);
+  const [actionError, setActionError] = React.useState<string | null>(null);
 
-  const handleShare = () => {
+  const handleShare = async () => {
     if (!jobId) return;
-    const baseUrl = window.location.hostname === "localhost" 
-      ? "https://autostack-ai.vercel.app" 
-      : window.location.origin;
-    const reportUrl = `${baseUrl}/report/${jobId}`;
-    navigator.clipboard.writeText(reportUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setActionError(null);
+    try {
+      // The link carries an unguessable token, not the job id, so only people you share it with can open it.
+      const res = await apiFetch(`/jobs/${jobId}/share`, { method: "POST" });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(errorMessage(body, res.status, "Could not create the link"));
+      const baseUrl = window.location.hostname === "localhost"
+        ? "https://autostack-ai.vercel.app"
+        : window.location.origin;
+      await navigator.clipboard.writeText(`${baseUrl}/report/${body.token}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Could not create the link.");
+    }
+  };
+
+  const handleDownload = async (path: string, filename: string) => {
+    setActionError(null);
+    try {
+      await downloadFile(path, filename);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Download failed.");
+    }
   };
 
   if (!results) {
@@ -205,9 +224,12 @@ export default function VisualizePage() {
             <p className="text-sm text-zinc-500 font-medium italic">Download your production-ready assets and processed data.</p>
           </div>
           
+          {actionError && (
+            <p role="alert" className="w-full text-xs font-bold text-red-400">{actionError}</p>
+          )}
           <div className="flex flex-wrap items-center gap-4">
              <button 
-               onClick={() => window.open(`https://vedantjadhav701-autostack-engine.hf.space/download-model/${jobId}`, "_blank")}
+               onClick={() => handleDownload(`/download-model/${jobId}`, `autostack_${results.model_name}.joblib`)}
                className="h-12 px-6 bg-blue-600 text-white rounded-xl font-black italic flex items-center gap-3 hover:bg-blue-500 transition-all shadow-xl shadow-blue-500/20 active:scale-95"
              >
                <Download className="w-4 h-4" />
@@ -215,7 +237,7 @@ export default function VisualizePage() {
              </button>
              
              <button 
-               onClick={() => window.open(`https://vedantjadhav701-autostack-engine.hf.space/download-clean-data/${jobId}`, "_blank")}
+               onClick={() => handleDownload(`/download-clean-data/${jobId}`, "autostack_cleaned_data.csv")}
                className="h-12 px-6 bg-white/[0.05] text-white rounded-xl font-black italic flex items-center gap-3 border border-white/10 hover:bg-white/[0.1] transition-all active:scale-95"
              >
                <FileJson className="w-4 h-4" />

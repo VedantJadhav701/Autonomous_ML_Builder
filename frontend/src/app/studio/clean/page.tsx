@@ -1,10 +1,11 @@
 "use client";
 
+import { apiFetch } from "@/lib/api";
+
 import { Database, Upload, FileText, CheckCircle2 } from "lucide-react";
 import { useStudio } from "../StudioContext";
 import { useState } from "react";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
 export default function CleanPage() {
   const { csvBytes, setCsvBytes, csvHeaders, setCsvHeaders, csvRows, setCsvRows, setTargetCol, setSuggestedTarget } = useStudio();
@@ -32,7 +33,7 @@ export default function CleanPage() {
       const form = new FormData();
       form.append("file", file);
       try {
-        const res = await fetch(`${API_BASE}/analyze-csv`, { method: "POST", body: form });
+        const res = await apiFetch(`/analyze-csv`, { method: "POST", body: form });
         const data = await res.json();
         if (data.suggested_target) {
           setSuggestedTarget(data.suggested_target);

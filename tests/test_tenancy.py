@@ -115,6 +115,7 @@ def test_api_key_is_scoped_to_one_model(client, alice, alice_churn, alice_credit
     # revoke -> immediately dead
     assert client.delete(f"/keys/{key_id}", headers=alice).status_code == 200
     assert client.post("/predict", headers=kh, json={"data": [ROW]}).status_code == 401
+    assert client.get(f"/models/{alice_churn['model']}/keys", headers=alice).json()["keys"] == []
     assert client.delete(f"/keys/{key_id}", headers=alice).status_code == 404
 
 
