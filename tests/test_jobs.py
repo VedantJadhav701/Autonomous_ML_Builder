@@ -26,11 +26,6 @@ def _queue(store, csv=b"a,b\n1,2\n"):
     return jid
 
 
-@pytest.fixture()
-def store(tmp_path):
-    return Store(tmp_path / "d")
-
-
 def test_successful_job_records_result_and_cleans_upload(store):
     seen = {}
 
@@ -109,7 +104,7 @@ def test_restart_recovery(tmp_path):
 
 def test_finished_models_survive_restart_via_api(client, main, alice, alice_churn):
     """The registry on disk, not memory, is the source of truth: a brand-new Store sees the model and files."""
-    fresh = Store(main.STORE.data_dir)
+    fresh = Store.from_env(main.STORE.data_dir)  # same wiring as production: SQLite or Postgres+S3 per env
     m = fresh.get_model("alice", alice_churn["model"])
     assert m["active_version_id"] == alice_churn["version"]
     vdir = fresh.version_dir("alice", alice_churn["model"], alice_churn["version"])
@@ -119,3 +114,7 @@ def test_finished_models_survive_restart_via_api(client, main, alice, alice_chur
     r = client.post("/predict", headers=alice, params={"model_id": alice_churn["model"]},
                     json={"data": [{"x1": 0.1, "x2": 0.2, "city": "south"}]})
     assert r.status_code == 200
+    fresh.close()
+    if main.STORE._mirror is not None:  # a second Store in one process takes over the backup hook; give it back
+        from src.monitoring import _io
+        _io.set_write_hook(main.STORE._mirror.mark)

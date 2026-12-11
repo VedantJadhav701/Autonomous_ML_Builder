@@ -50,7 +50,7 @@ MAX_ACTIVE_JOBS_PER_OWNER = _int_env("MAX_ACTIVE_JOBS_PER_OWNER", 2)
 MAX_MODELS_PER_OWNER = _int_env("MAX_MODELS_PER_OWNER", 50)
 EXPLAIN_CACHE_SIZE = 100
 
-STORE = Store(os.getenv("DATA_DIR", "data"))
+STORE = Store.from_env(os.getenv("DATA_DIR", "data"))
 MODEL_CACHE = ModelCache(STORE)
 JOB_MANAGER = JobManager(STORE, run_training, max_workers=_int_env("MAX_CONCURRENT_JOBS", 1))
 EXPLAIN_CACHE: Dict[Tuple[str, str], Any] = {}
@@ -60,9 +60,13 @@ EXPLAIN_CACHE: Dict[Tuple[str, str], Any] = {}
 async def lifespan(app: FastAPI):
     for problem in config_problems():
         logger.warning(problem)
+    logger.info(f"Storage: registry={STORE.db.dialect}, artifacts={'object storage + local cache' if STORE.blobs else 'local disk only'}")
+    if not STORE.durable:
+        logger.warning("Storage is not durable (needs DATABASE_URL and S3_BUCKET): data is lost if this server's disk is wiped.")
     JOB_MANAGER.recover()
     yield
     JOB_MANAGER.shutdown()
+    STORE.flush()
 
 
 app = FastAPI(title="AutoStack - Autonomous ML Builder", version="3.0.0", lifespan=lifespan)
@@ -191,7 +195,9 @@ def root():
 def health_check(request: Request):
     """Liveness for everyone; model details only for a caller who is signed in."""
     info: Dict[str, Any] = {"status": "ok", "auth_mode": auth_mode(), "pipeline_loaded": False,
-                            "explainer_loaded": False, "model_name": None, "task_type": None}
+                            "explainer_loaded": False, "model_name": None, "task_type": None,
+                            "storage": {"registry": STORE.db.dialect, "artifacts": "object-storage" if STORE.blobs else "local",
+                                        "durable": STORE.durable}}
     try:
         principal = require_principal(request)
         model, version = _resolve_live(principal, None)
@@ -266,8 +272,8 @@ async def start_training(
               "model_id": model_id, "name": name, "activate": activate.lower() != "false", "filename": file.filename}
     job_id = STORE.create_job(user.owner_id, params, model_id=model_id)
     try:
-        STORE.upload_path(job_id).write_bytes(raw)
-    except OSError as e:
+        STORE.save_upload(job_id, raw)
+    except Exception as e:  # disk full, or object storage unreachable
         STORE.update_job(job_id, status="failed", error="Could not store the upload.", progress=-1)
         logger.error(f"Upload write failed: {e}")
         raise HTTPException(status_code=500, detail="Could not store the upload.")

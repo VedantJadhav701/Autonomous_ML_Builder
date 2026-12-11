@@ -3,10 +3,19 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Optional
 
 _locks: Dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
+
+
+_write_hook: Optional[Callable[[Path], None]] = None
+
+
+def set_write_hook(fn: Optional[Callable[[Path], None]]) -> None:
+    """Called after every successful write; the Store uses it to back files up to object storage."""
+    global _write_hook
+    _write_hook = fn
 
 
 def path_lock(path: Path) -> threading.RLock:
@@ -34,3 +43,9 @@ def write_json(path: Path, obj: Any) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f)
     os.replace(tmp, path)
+    hook = _write_hook
+    if hook is not None:
+        try:
+            hook(path)
+        except Exception:
+            pass  # backup trouble must never break a prediction

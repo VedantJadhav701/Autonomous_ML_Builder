@@ -8,11 +8,6 @@ from src.store import API_KEY_PREFIX, Store, hash_key
 A, B = "user-a", "user-b"
 
 
-@pytest.fixture()
-def store(tmp_path):
-    return Store(tmp_path / "data")
-
-
 def _model(store, owner=A, name="m"):
     return store.create_model(owner, name, "classification", "y")
 
@@ -143,7 +138,7 @@ def test_api_keys(store):
     assert "key_hash" not in rec and plain not in str(rec)
     # Plaintext is never stored; only its hash
     with store._conn() as c:
-        stored = c.execute("SELECT key_hash FROM api_keys").fetchone()[0]
+        stored = c.execute("SELECT key_hash FROM api_keys").scalar()
     assert stored == hash_key(plain) and stored != plain
 
     found = store.find_api_key(plain)

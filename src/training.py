@@ -249,6 +249,7 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
         }
         result = json.loads(json.dumps(result, default=json_default))
 
+        store.publish_version_dir(owner_id, model_id, version_id)  # durable before the registry points at it
         if existing is None:
             name = (params.get("name") or "").strip() or f"{target_col} model"
             store.create_model(owner_id, name, task_type, target_col, model_id=model_id)
@@ -261,7 +262,7 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
         result["version_no"] = version["version_no"]
         return result
     except BaseException:
-        shutil.rmtree(vdir, ignore_errors=True)  # never leave a half-written version behind
+        store.discard_version_dir(owner_id, model_id, version_id)  # never leave a half-written version behind
         raise
 
 

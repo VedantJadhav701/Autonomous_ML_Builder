@@ -43,7 +43,7 @@ class JobManager:
             self._drop_upload(job["id"])
             failed += 1
         for job in self.store.jobs_with_status(("queued",)):
-            if self.store.upload_path(job["id"]).exists():
+            if self.store.load_upload(job["id"]) is not None:
                 self.submit(job["id"])
                 requeued += 1
             else:
@@ -59,7 +59,7 @@ class JobManager:
     # ── internals ────────────────────────────────────────────────────────────
     def _drop_upload(self, job_id: str) -> None:
         try:
-            self.store.upload_path(job_id).unlink(missing_ok=True)
+            self.store.drop_upload(job_id)
         except OSError:
             pass
 
@@ -75,7 +75,9 @@ class JobManager:
             store.update_job(job_id, stage=STAGE_LABELS[idx], step=idx + 1, progress=int(idx / TOTAL_STEPS * 100))
 
         try:
-            csv_bytes = store.upload_path(job_id).read_bytes()
+            csv_bytes = store.load_upload(job_id)
+            if csv_bytes is None:
+                raise TrainingError("Upload was lost. Please start again.")
             result = self.runner(store, job_id, job["owner_id"], csv_bytes, job["params"], on_stage)
             store.update_job(job_id, status="done", stage="Complete", step=TOTAL_STEPS, progress=100,
                              model_id=result.get("model_id"), version_id=result.get("version_id"),

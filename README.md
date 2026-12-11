@@ -85,9 +85,15 @@ AUTH_MODE=disabled uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
 In production the engine verifies Supabase sign-in tokens and keeps every customer's models separate.
-Copy `.env.example` and set `SUPABASE_JWT_SECRET` (or `SUPABASE_URL`), `DATA_DIR` (a **persistent volume**: it
-holds the registry database and trained models) and `ALLOWED_ORIGINS`. Without auth configured the engine
-refuses requests instead of serving them openly.
+Copy `.env.example` and set `SUPABASE_JWT_SECRET` (or `SUPABASE_URL`) and `ALLOWED_ORIGINS`. Without auth
+configured the engine refuses requests instead of serving them openly.
+
+**Durable storage.** By default everything lives under `DATA_DIR` on local disk, which is fine for development
+but is wiped when a free-tier container is rebuilt. For production set `DATABASE_URL` (PostgreSQL, e.g. Supabase)
+and `S3_BUCKET` + `S3_*` (any S3-compatible bucket). The registry then lives in Postgres, every trained model is
+uploaded to the bucket, and a fresh server downloads what it needs on first use. `GET /health` reports
+`storage.durable`, and the engine logs a warning at startup when it is not. Run one engine instance: the training
+queue and the local model cache are per-process.
 
 ```bash
 pip install -r requirements-dev.txt && pytest      # 100+ tests, including two-user isolation checks

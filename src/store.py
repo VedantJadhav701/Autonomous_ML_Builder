@@ -1,9 +1,11 @@
 """
 Persistent registry for customers' models, versions, jobs and API keys.
 
-Metadata lives in one SQLite file (WAL mode, a fresh connection per operation so it is safe
-across threads). Heavy artifacts (pipelines, explainers, holdout data) live in files under
-`<data_dir>/artifacts/<owner_hash>/<model_id>/<version_id>/`.
+Metadata lives in PostgreSQL when `database_url` is given (production), otherwise in one SQLite
+file under the data dir (local development). Heavy artifacts (pipelines, explainers, holdout data)
+live in files under `<data_dir>/artifacts/<owner_hash>/<model_id>/<version_id>/`; with a `BlobStore`
+configured, each finished version is also uploaded to object storage and re-downloaded on demand,
+so a rebuilt or replaced server loses nothing. Local disk is then only a cache.
 
 Isolation rule: every public method that takes an `owner_id` filters on it, and returns None /
 False for rows that belong to someone else, so callers can answer 404 without leaking existence.
@@ -18,13 +20,18 @@ import json
 import os
 import secrets
 import shutil
-import sqlite3
 import threading
 import time
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from src.blobstore import BlobStore
+from src.db import open_db
+from src.monitoring.logger import get_logger
+from src.monitoring import _io as monitoring_io
+
+logger = get_logger(__name__)
 
 API_KEY_PREFIX = "ask_"
 
@@ -36,8 +43,8 @@ CREATE TABLE IF NOT EXISTS models (
     task_type TEXT NOT NULL,
     target_col TEXT NOT NULL,
     active_version_id TEXT,
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+    created_at {REAL} NOT NULL,
+    updated_at {REAL} NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_models_owner ON models(owner_id, updated_at);
 
@@ -51,7 +58,7 @@ CREATE TABLE IF NOT EXISTS versions (
     metrics_json TEXT NOT NULL,
     summary_json TEXT NOT NULL,
     policy_json TEXT,
-    created_at REAL NOT NULL,
+    created_at {REAL} NOT NULL,
     UNIQUE(model_id, version_no)
 );
 CREATE INDEX IF NOT EXISTS idx_versions_owner ON versions(owner_id);
@@ -69,9 +76,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     result_json TEXT,
     params_json TEXT NOT NULL,
     share_token TEXT UNIQUE,
-    created_at REAL NOT NULL,
-    started_at REAL,
-    finished_at REAL
+    created_at {REAL} NOT NULL,
+    started_at {REAL},
+    finished_at {REAL}
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs(owner_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
@@ -83,9 +90,9 @@ CREATE TABLE IF NOT EXISTS api_keys (
     name TEXT NOT NULL,
     prefix TEXT NOT NULL,
     key_hash TEXT NOT NULL UNIQUE,
-    created_at REAL NOT NULL,
-    last_used_at REAL,
-    revoked_at REAL
+    created_at {REAL} NOT NULL,
+    last_used_at {REAL},
+    revoked_at {REAL}
 );
 CREATE INDEX IF NOT EXISTS idx_keys_owner ON api_keys(owner_id, model_id);
 """
@@ -103,33 +110,91 @@ def hash_key(plaintext: str) -> str:
     return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
 
 
+COMPLETE_MARKER = "_COMPLETE"  # written last: a version dir without it is partial and not trusted
+
+
+class _Mirror:
+    """Uploads monitoring files that change after a version is published (alerts, recent inputs,
+    feedback). Batched on a timer so a busy prediction endpoint costs one upload per file per tick."""
+
+    def __init__(self, store: "Store", interval: float = 3.0):
+        self.store, self.interval = store, interval
+        self._dirty: set = set()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="blob-mirror", daemon=True)
+        self._thread.start()
+
+    def mark(self, path: Path) -> None:
+        with self._lock:
+            self._dirty.add(Path(path))
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            self.flush()
+
+    def flush(self) -> None:
+        with self._lock:
+            batch, self._dirty = self._dirty, set()
+        for path in batch:
+            try:
+                key = self.store._published_key(path)
+                if key is not None and path.exists():
+                    self.store.blobs.put_file(key, path)  # type: ignore[union-attr]
+            except Exception as e:
+                logger.warning(f"Could not back up {path.name} yet, will retry: {e}")
+                self.mark(path)
+
+    def close(self) -> None:
+        self._stop.set()
+        self.flush()
+
+
 class Store:
-    def __init__(self, data_dir: str | os.PathLike):
+    def __init__(self, data_dir: str | os.PathLike, database_url: Optional[str] = None,
+                 blobs: Optional[BlobStore] = None):
         self.data_dir = Path(data_dir).resolve()
         self.artifact_root = self.data_dir / "artifacts"
         self.upload_dir = self.data_dir / "uploads"
         for d in (self.data_dir, self.artifact_root, self.upload_dir):
             d.mkdir(parents=True, exist_ok=True)
-        self.db_path = self.data_dir / "registry.sqlite3"
-        self._init_lock = threading.Lock()
-        with self._conn() as c:
-            c.executescript(_SCHEMA)
+        self.db = open_db(database_url, self.data_dir / "registry.sqlite3")
+        self.db.init_schema(_SCHEMA)
+        self.blobs = blobs
+        self._materialize_locks: Dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+        self._mirror: Optional[_Mirror] = None
+        if blobs is not None:
+            self._mirror = _Mirror(self)
+            monitoring_io.set_write_hook(self._mirror.mark)
+
+    @classmethod
+    def from_env(cls, data_dir: str | os.PathLike) -> "Store":
+        """Production wiring: DATABASE_URL -> Postgres, S3_BUCKET (+ S3_*) -> durable artifacts."""
+        return cls(data_dir, database_url=os.getenv("DATABASE_URL", "").strip() or None, blobs=BlobStore.from_env())
+
+    @property
+    def durable(self) -> bool:
+        return self.db.dialect == "postgres" and self.blobs is not None
+
+    def flush(self) -> None:
+        """Push any pending monitoring-file backups now (called on shutdown)."""
+        if self._mirror is not None:
+            self._mirror.flush()
+
+    def close(self) -> None:
+        if self._mirror is not None:
+            if monitoring_io._write_hook == self._mirror.mark:
+                monitoring_io.set_write_hook(None)
+            self._mirror.close()
+        self.db.close()
 
     # ── connection ───────────────────────────────────────────────────────────
-    @contextmanager
-    def _conn(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)  # autocommit; we BEGIN explicitly
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA busy_timeout=30000")
-            yield conn
-        finally:
-            conn.close()
+    def _conn(self):
+        return self.db.connect()
 
     @staticmethod
-    def _row(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
+    def _row(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         return None if row is None else dict(row)
 
     # ── paths ────────────────────────────────────────────────────────────────
@@ -143,14 +208,102 @@ class Store:
         except (ValueError, AttributeError, TypeError):
             raise ValueError("Invalid id.")
 
+    def _version_key(self, owner_id: str, model_id: str, version_id: str) -> str:
+        return f"artifacts/{self._owner_dir_name(owner_id)}/{self._check_id(model_id)}/{self._check_id(version_id)}"
+
     def version_dir(self, owner_id: str, model_id: str, version_id: str, create: bool = False) -> Path:
+        """Local directory of a version. For reads, a missing/partial local copy is restored from
+        object storage first (new server, wiped disk), so callers never need to care."""
         p = self.artifact_root / self._owner_dir_name(owner_id) / self._check_id(model_id) / self._check_id(version_id)
         if create:
             p.mkdir(parents=True, exist_ok=True)
+        elif self.blobs is not None:
+            self._materialize(p, self._version_key(owner_id, model_id, version_id))
         return p
 
+    def _materialize(self, path: Path, key: str) -> None:
+        if (path / COMPLETE_MARKER).exists():
+            return
+        with self._locks_guard:
+            lock = self._materialize_locks.setdefault(key, threading.Lock())
+        with lock:
+            if (path / COMPLETE_MARKER).exists():
+                return
+            if not self.blobs.exists(f"{key}/{COMPLETE_MARKER}"):  # type: ignore[union-attr]
+                return  # nothing durable: still training, or never existed
+            tmp = path.parent / f".{path.name}.dl-{uuid.uuid4().hex[:8]}"
+            try:
+                for k in self.blobs.list_keys(f"{key}/"):  # type: ignore[union-attr]
+                    rel = k[len(key) + 1:]
+                    if rel and not rel.endswith("/"):
+                        self.blobs.get_file(k, tmp / rel)  # type: ignore[union-attr]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.exists():
+                    shutil.rmtree(path)  # unpublished leftovers
+                os.replace(tmp, path)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+    def _published_key(self, file_path: Path) -> Optional[str]:
+        """Object key for a file inside a *published* version dir, else None."""
+        try:
+            rel = Path(file_path).resolve().relative_to(self.artifact_root)
+        except ValueError:
+            return None
+        if len(rel.parts) < 4 or not (self.artifact_root / Path(*rel.parts[:3]) / COMPLETE_MARKER).exists():
+            return None
+        return "artifacts/" + "/".join(rel.parts)
+
+    def publish_version_dir(self, owner_id: str, model_id: str, version_id: str) -> None:
+        """Make a freshly trained version durable. Call after all files are written, before the
+        registry row exists: files first, marker last, so a crash never leaves a half-version that
+        looks complete. A no-op without object storage."""
+        vdir = self.version_dir(owner_id, model_id, version_id, create=True)
+        if self.blobs is not None:
+            key = self._version_key(owner_id, model_id, version_id)
+            for f in sorted(vdir.rglob("*")):
+                if f.is_file() and f.name != COMPLETE_MARKER and f.suffix != ".tmp":
+                    self.blobs.put_file(f"{key}/{f.relative_to(vdir).as_posix()}", f)
+            self.blobs.put_bytes(f"{key}/{COMPLETE_MARKER}", b"1")
+        (vdir / COMPLETE_MARKER).write_bytes(b"1")
+
+    def discard_version_dir(self, owner_id: str, model_id: str, version_id: str) -> None:
+        shutil.rmtree(self.artifact_root / self._owner_dir_name(owner_id) / self._check_id(model_id)
+                      / self._check_id(version_id), ignore_errors=True)
+        if self.blobs is not None:
+            try:
+                self.blobs.delete_prefix(self._version_key(owner_id, model_id, version_id) + "/")
+            except Exception as e:
+                logger.warning(f"Could not remove stored files of a discarded version: {e}")
+
+    # ── uploads (queued training data) ───────────────────────────────────────
     def upload_path(self, job_id: str) -> Path:
         return self.upload_dir / f"{self._check_id(job_id)}.csv"
+
+    def save_upload(self, job_id: str, data: bytes) -> None:
+        self.upload_path(job_id).write_bytes(data)
+        if self.blobs is not None:
+            try:
+                self.blobs.put_bytes(f"uploads/{self._check_id(job_id)}.csv", data)
+            except Exception:
+                self.upload_path(job_id).unlink(missing_ok=True)
+                raise
+
+    def load_upload(self, job_id: str) -> Optional[bytes]:
+        path = self.upload_path(job_id)
+        if path.exists():
+            return path.read_bytes()
+        if self.blobs is not None:
+            return self.blobs.get_bytes(f"uploads/{self._check_id(job_id)}.csv")
+        return None
+
+    def drop_upload(self, job_id: str) -> None:
+        self.upload_path(job_id).unlink(missing_ok=True)
+        if self.blobs is not None:
+            try:
+                self.blobs.delete(f"uploads/{self._check_id(job_id)}.csv")
+            except Exception as e:
+                logger.warning(f"Could not remove stored upload: {e}")
 
     # ── models ───────────────────────────────────────────────────────────────
     def create_model(self, owner_id: str, name: str, task_type: str, target_col: str,
@@ -172,7 +325,7 @@ class Store:
 
     def count_models(self, owner_id: str) -> int:
         with self._conn() as c:
-            return c.execute("SELECT COUNT(*) FROM models WHERE owner_id=?", (owner_id,)).fetchone()[0]
+            return c.execute("SELECT COUNT(*) FROM models WHERE owner_id=?", (owner_id,)).scalar()
 
     def latest_servable_model(self, owner_id: str) -> Optional[Dict[str, Any]]:
         """Most recently updated model of the owner that has an active version."""
@@ -185,24 +338,26 @@ class Store:
         model = self.get_model(owner_id, model_id)
         if model is None:
             return False
-        with self._conn() as c:
-            c.execute("BEGIN IMMEDIATE")
+        with self._conn() as c, c.transaction():
             c.execute("DELETE FROM jobs WHERE model_id=? AND owner_id=?", (model_id, owner_id))
             c.execute("DELETE FROM models WHERE id=? AND owner_id=?", (model_id, owner_id))  # cascades versions, keys
-            c.execute("COMMIT")
-        shutil.rmtree(self.artifact_root / self._owner_dir_name(owner_id) / model_id, ignore_errors=True)
+        shutil.rmtree(self.artifact_root / self._owner_dir_name(owner_id) / self._check_id(model_id), ignore_errors=True)
+        if self.blobs is not None:
+            try:
+                self.blobs.delete_prefix(f"artifacts/{self._owner_dir_name(owner_id)}/{self._check_id(model_id)}/")
+            except Exception as e:
+                logger.warning(f"Model deleted but its stored files could not be removed yet: {e}")
         return True
 
     # ── versions ─────────────────────────────────────────────────────────────
     def add_version(self, owner_id: str, model_id: str, version_id: str, job_id: Optional[str], model_name: str,
                     metrics: Dict[str, Any], summary: Dict[str, Any], activate: bool = True) -> Optional[Dict[str, Any]]:
         t = _now()
-        with self._conn() as c:
-            c.execute("BEGIN IMMEDIATE")
-            if c.execute("SELECT 1 FROM models WHERE id=? AND owner_id=?", (model_id, owner_id)).fetchone() is None:
-                c.execute("ROLLBACK")
+        with self._conn() as c, c.transaction():
+            # FOR UPDATE (Postgres) serialises concurrent version numbering for one model
+            if c.execute("SELECT 1 FROM models WHERE id=? AND owner_id=?" + c.for_update, (model_id, owner_id)).fetchone() is None:
                 return None
-            n = c.execute("SELECT COALESCE(MAX(version_no),0)+1 FROM versions WHERE model_id=?", (model_id,)).fetchone()[0]
+            n = c.execute("SELECT COALESCE(MAX(version_no),0)+1 FROM versions WHERE model_id=?", (model_id,)).scalar()
             c.execute("INSERT INTO versions(id, model_id, owner_id, version_no, job_id, model_name, metrics_json, "
                       "summary_json, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
                       (version_id, model_id, owner_id, n, job_id, model_name, json.dumps(metrics), json.dumps(summary), t))
@@ -210,11 +365,10 @@ class Store:
                 c.execute("UPDATE models SET active_version_id=?, updated_at=? WHERE id=?", (version_id, t, model_id))
             else:
                 c.execute("UPDATE models SET updated_at=? WHERE id=?", (t, model_id))
-            c.execute("COMMIT")
         return self.get_version(owner_id, version_id)
 
     @staticmethod
-    def _decode_version(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
+    def _decode_version(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if row is None:
             return None
         d = dict(row)
@@ -247,16 +401,13 @@ class Store:
         return self.get_version(owner_id, model["active_version_id"])
 
     def activate_version(self, owner_id: str, model_id: str, version_id: str) -> bool:
-        with self._conn() as c:
-            c.execute("BEGIN IMMEDIATE")
+        with self._conn() as c, c.transaction():
             ok = c.execute("SELECT 1 FROM versions WHERE id=? AND model_id=? AND owner_id=?",
                            (version_id, model_id, owner_id)).fetchone()
             if ok is None:
-                c.execute("ROLLBACK")
                 return False
             c.execute("UPDATE models SET active_version_id=?, updated_at=? WHERE id=? AND owner_id=?",
                       (version_id, _now(), model_id, owner_id))
-            c.execute("COMMIT")
         return True
 
     def set_policy(self, owner_id: str, version_id: str, policy: Dict[str, Any]) -> bool:
@@ -284,7 +435,7 @@ class Store:
             c.execute(f"UPDATE jobs SET {sets} WHERE id=?", (*fields.values(), job_id))
 
     @staticmethod
-    def _decode_job(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
+    def _decode_job(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if row is None:
             return None
         d = dict(row)
@@ -313,7 +464,7 @@ class Store:
         hung job can never lock a customer out of training."""
         with self._conn() as c:
             return c.execute("SELECT COUNT(*) FROM jobs WHERE owner_id=? AND status IN ('queued','running') "
-                             "AND created_at > ?", (owner_id, _now() - max_age_sec)).fetchone()[0]
+                             "AND created_at > ?", (owner_id, _now() - max_age_sec)).scalar()
 
     def claim_job(self, job_id: str) -> bool:
         """queued -> running, exactly once even if two workers race."""

@@ -1,5 +1,7 @@
 import os
+import socket
 import time
+import uuid
 from pathlib import Path
 
 import jwt
@@ -20,12 +22,23 @@ def make_token(sub: str, exp_in: int = 3600) -> str:
 
 
 @pytest.fixture(scope="session")
-def workdir(tmp_path_factory):
-    """Run the app from a temp dir so training never touches the repo."""
+def workdir(tmp_path_factory, request):
+    """Run the app from a temp dir so training never touches the repo.
+    `TEST_BACKEND=durable` runs the whole API suite on PostgreSQL + S3 instead of SQLite + local disk."""
     d = tmp_path_factory.mktemp("engine")
     old = os.getcwd()
     os.chdir(d)
     mp = pytest.MonkeyPatch()
+    if os.getenv("TEST_BACKEND") == "durable":
+        mp.setenv("DATABASE_URL", request.getfixturevalue("pg_url"))
+        mp.setenv("S3_ENDPOINT_URL", request.getfixturevalue("s3_endpoint"))
+        mp.setenv("S3_BUCKET", "autostack-test")
+        mp.setenv("S3_PREFIX", f"api-{uuid.uuid4().hex[:8]}")
+        mp.setenv("S3_ACCESS_KEY_ID", "test")
+        mp.setenv("S3_SECRET_ACCESS_KEY", "test")
+    else:
+        mp.delenv("DATABASE_URL", raising=False)
+        mp.delenv("S3_BUCKET", raising=False)
     mp.setenv("DATA_DIR", str(d / "data"))
     mp.setenv("SUPABASE_JWT_SECRET", SECRET)
     mp.delenv("AUTH_MODE", raising=False)
@@ -118,3 +131,64 @@ def bob_churn(client, train, datasets, bob):
     job = train(path, target, bob, name="Bob churn")
     res = client.get(f"/results/{job}", headers=bob).json()
     return {"job": job, "model": res["model_id"], "version": res["version_id"], "result": res}
+
+
+# ── durable backends (real PostgreSQL + an S3-compatible server), used to prove persistence ──────────
+
+@pytest.fixture(scope="session")
+def pg_url(tmp_path_factory):
+    pgserver = pytest.importorskip("pgserver", reason="needs `pip install pgserver` for the PostgreSQL tests")
+    srv = pgserver.get_server(tmp_path_factory.mktemp("pg"))
+    yield srv.get_uri()
+    srv.cleanup()
+
+
+@pytest.fixture(scope="session")
+def s3_endpoint():
+    server_mod = pytest.importorskip("moto.server", reason="needs `pip install 'moto[server]'`")
+    with socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        port = sk.getsockname()[1]
+    srv = server_mod.ThreadedMotoServer(ip_address="127.0.0.1", port=port, verbose=False)
+    srv.start()
+    import boto3
+    boto3.client("s3", endpoint_url=f"http://127.0.0.1:{port}", aws_access_key_id="test",
+                 aws_secret_access_key="test", region_name="us-east-1").create_bucket(Bucket="autostack-test")
+    yield f"http://127.0.0.1:{port}"
+    srv.stop()
+
+
+@pytest.fixture()
+def blobs(s3_endpoint):
+    """A BlobStore in its own key-space, so tests never see each other's objects."""
+    from src.blobstore import BlobStore
+    return BlobStore("autostack-test", prefix=f"t-{uuid.uuid4().hex[:8]}", endpoint_url=s3_endpoint,
+                     access_key_id="test", secret_access_key="test", region="us-east-1")
+
+
+@pytest.fixture()
+def durable_parts(pg_url, blobs):
+    """(database_url, blobs) with the registry tables emptied."""
+    import psycopg
+    name = f"t_{uuid.uuid4().hex[:12]}"  # own database per test: never touches the API session's tables
+    with psycopg.connect(pg_url, autocommit=True) as c:
+        c.execute(f"CREATE DATABASE {name}")
+    return pg_url.rsplit("/", 1)[0] + "/" + name, blobs
+
+
+def wipe_registry(store) -> None:
+    with store._conn() as c:
+        c.execute("TRUNCATE api_keys, versions, jobs, models CASCADE")
+
+
+@pytest.fixture(params=["sqlite", "durable"])
+def store(request, tmp_path):
+    """The same store tests run on SQLite and on PostgreSQL + object storage."""
+    from src.store import Store
+    if request.param == "sqlite":
+        s = Store(tmp_path / "data")
+    else:
+        url, bl = request.getfixturevalue("durable_parts")
+        s = Store(tmp_path / "data", database_url=url, blobs=bl)
+    yield s
+    s.close()
