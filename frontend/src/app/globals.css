@@ -1,35 +1,36 @@
 @import "tailwindcss";
 
-/* Tailwind v4 theme config */
+/* Design tokens. Every colour in the app comes from here. */
 @theme {
-  --color-background: #0a0a0a;
-  --color-foreground: #ffffff;
+  --color-canvas: #f4f6f7;
+  --color-surface: #ffffff;
+  --color-line: #dde3e7;
+  --color-line-strong: #c3ccd3;
+  --color-ink: #0f1c26;
+  --color-muted: #52616d;
+  --color-subtle: #6a7782;
+  --color-brand: #0b5c63;
+  --color-brand-strong: #07464c;
+  --color-brand-tint: #e5f0f1;
+  --color-good: #146c43;
+  --color-good-tint: #e6f4ec;
+  --color-warn: #8a5200;
+  --color-warn-tint: #fcf1dc;
+  --color-bad: #b02318;
+  --color-bad-tint: #fcebe9;
+  --font-sans: var(--font-plex), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
 
-/* Reset browser default link color */
-a {
-  color: inherit;
-  text-decoration: none;
+@layer base {
+  body {
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+  }
+  h1, h2, h3 { text-wrap: balance; }
+  :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }
 }
-
-html {
-  scroll-behavior: smooth;
-}
-
-/* Fix native select/option dropdown on all browsers */
-select {
-  background-color: #1a1a1a;
-  color: #ffffff;
-}
-
-select option {
-  background-color: #1a1a1a;
-  color: #ffffff;
-}
-
-select option:checked,
-select option:hover {
-  background-color: #2563eb;
-  color: #ffffff;
-}
-

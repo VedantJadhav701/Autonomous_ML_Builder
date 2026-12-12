@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Boxes, Check, Copy, History, KeyRound, Loader2, Rocket, Trash2, AlertTriangle, RotateCcw } from "lucide-react";
+import { Boxes, Check, Copy, Trash2 } from "lucide-react";
+import { algorithmName, Badge, Button, ButtonLink, cn, EmptyState, inputClass, Loading, Notice, PageHeader, Panel, tableClass, tdClass, thClass } from "@/components/ui";
 import { useStudio, type ModelSummary } from "../StudioContext";
 import { API_BASE, apiFetch, errorMessage } from "@/lib/api";
 
@@ -129,168 +130,140 @@ export default function ModelsPage() {
     : "";
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-500 pb-24">
-      <div className="space-y-1">
-        <h1 className="text-3xl font-black italic tracking-tight">Models</h1>
-        <p className="text-zinc-500 font-medium">Every model you trained, its versions, and the keys apps use to call it.</p>
-      </div>
+    <>
+      <PageHeader title="Models" description="Every model you trained, its versions, and the keys apps use to call it." />
 
       {models.length === 0 ? (
-        <div className="p-16 rounded-[40px] border border-dashed border-white/10 bg-white/[0.01] flex flex-col items-center text-center space-y-4">
-          <div className="w-16 h-16 rounded-3xl bg-zinc-800/50 flex items-center justify-center text-zinc-500"><Boxes className="w-8 h-8" /></div>
-          <h3 className="text-xl font-bold italic">No models yet</h3>
-          <p className="text-sm text-zinc-500 max-w-md">Train your first model and it will show up here, with every later version.</p>
-        </div>
+        <EmptyState icon={<Boxes className="w-7 h-7" />} title="No models yet"
+          action={<ButtonLink href="/studio/clean">Add your data</ButtonLink>}>
+          Train your first model and it will show up here, with every later version.
+        </EmptyState>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-4 gap-6">
-          {/* Model list */}
-          <nav aria-label="Your models" className="p-4 rounded-3xl border border-white/5 bg-white/[0.02] space-y-2 h-fit">
+        <div className="grid lg:grid-cols-4 gap-6 items-start">
+          <nav aria-label="Your models" className="bg-surface border border-line rounded-lg p-1.5 space-y-0.5">
             {models.map(m => (
               <button key={m.id} type="button" onClick={() => { setFocusChoice(m.id); setConfirmDelete(null); setActionError(null); }}
                 aria-current={m.id === focusId ? "true" : undefined}
-                className={`w-full text-left p-3 rounded-xl border transition-colors ${m.id === focusId ? "border-blue-500/40 bg-blue-600/10" : "border-transparent hover:bg-white/[0.04]"}`}>
-                <p className="text-sm font-bold truncate">{m.name}</p>
-                <p className="text-[11px] text-zinc-500 truncate">{m.task_type} · predicts {m.target_col}</p>
-                <p className="text-[11px] text-zinc-400 tabular-nums">v{m.active_version_no ?? "–"} live · score {score(m.metrics)}</p>
+                className={cn("w-full text-left px-3 py-2.5 rounded-md cursor-pointer", m.id === focusId ? "bg-brand-tint" : "hover:bg-canvas")}>
+                <p className="text-sm font-semibold truncate">{m.name}</p>
+                <p className="text-xs text-muted truncate">Predicts {m.target_col}</p>
+                <p className="text-xs text-subtle">v{m.active_version_no ?? "–"} live, score {score(m.metrics)}</p>
               </button>
             ))}
           </nav>
 
-          {/* Detail */}
-          <section className="xl:col-span-3 space-y-6">
-            {loadError && <Notice>{loadError}</Notice>}
-            {loading && (
-              <div className="h-40 flex items-center justify-center gap-3 text-zinc-500 text-sm font-bold">
-                <Loader2 className="w-4 h-4 animate-spin" /> Loading…
-              </div>
-            )}
-            {actionError && <Notice>{actionError}</Notice>}
+          <div className="lg:col-span-3 space-y-5 min-w-0">
+            {loadError && <Notice tone="error">{loadError}</Notice>}
+            {loading && <Loading />}
+            {actionError && <Notice tone="error">{actionError}</Notice>}
 
             {current && (
               <>
                 <div className="flex items-center justify-between gap-4 flex-wrap">
                   <div>
-                    <h2 className="text-xl font-black italic">{current.model.name}</h2>
-                    <p className="text-xs text-zinc-500">{current.model.task_type} · predicts <b className="text-zinc-300">{current.model.target_col}</b> · created {when(current.model.created_at)}</p>
+                    <h2 className="text-lg font-semibold">{current.model.name}</h2>
+                    <p className="text-[13px] text-muted">{current.model.task_type}, predicts <b className="text-ink">{current.model.target_col}</b>, created {when(current.model.created_at)}</p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => setSelectedModelId(current.model.id)}
-                      className={`h-10 px-4 rounded-xl text-xs font-black italic border ${selectedModelId === current.model.id ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400" : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"}`}>
-                      {selectedModelId === current.model.id ? "Used in Inference" : "Use in Inference"}
-                    </button>
+                    <Button variant="secondary" size="sm" onClick={() => setSelectedModelId(current.model.id)}>
+                      {selectedModelId === current.model.id ? "Used in Predict" : "Use in Predict"}
+                    </Button>
                     {confirmDelete === current.model.id ? (
-                      <button type="button" onClick={() => deleteModel(current.model.id)} disabled={busy === "delete"}
-                        className="h-10 px-4 rounded-xl text-xs font-black italic bg-red-600 hover:bg-red-500 disabled:opacity-50 flex items-center gap-2">
-                        {busy === "delete" && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Click again to delete forever
-                      </button>
+                      <Button variant="danger" size="sm" loading={busy === "delete"} onClick={() => deleteModel(current.model.id)}>
+                        Click again to delete forever
+                      </Button>
                     ) : (
-                      <button type="button" onClick={() => setConfirmDelete(current.model.id)} aria-label="Delete model"
-                        className="h-10 w-10 rounded-xl border border-white/10 bg-white/5 hover:bg-red-500/10 hover:text-red-400 flex items-center justify-center">
+                      <Button variant="ghost" size="sm" aria-label="Delete model" onClick={() => setConfirmDelete(current.model.id)}>
                         <Trash2 className="w-4 h-4" />
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </div>
 
-                {/* Versions */}
-                <div className="p-6 rounded-3xl border border-white/5 bg-white/[0.02] space-y-4">
-                  <div className="flex items-center gap-2 text-zinc-400"><History className="w-4 h-4" /><h3 className="text-xs font-black uppercase tracking-widest">Versions</h3></div>
-                  <table className="w-full text-xs">
-                    <caption className="sr-only">Versions of {current.model.name}, newest first</caption>
-                    <thead>
-                      <tr className="text-left text-zinc-500">
-                        <th className="py-1 font-bold">Version</th><th className="py-1 font-bold">Algorithm</th>
-                        <th className="py-1 font-bold text-right">Score</th><th className="py-1 font-bold text-right">Rows</th>
-                        <th className="py-1 pl-6 font-bold">Trained</th><th className="py-1" />
-                      </tr>
-                    </thead>
-                    <tbody className="tabular-nums">
-                      {current.model.versions.map(v => (
-                        <tr key={v.id} className="border-t border-white/5">
-                          <td className="py-2 font-bold">
-                            v{v.version_no}
-                            {v.is_active && <span className="ml-2 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-[9px] font-black uppercase tracking-wider text-emerald-400">Live</span>}
-                            {v.has_policy && <span className="ml-2 px-2 py-0.5 rounded-md bg-blue-500/10 border border-blue-500/20 text-[9px] font-black uppercase tracking-wider text-blue-400">Policy</span>}
-                          </td>
-                          <td className="py-2 text-zinc-300">{v.model_name}</td>
-                          <td className="py-2 text-right text-white font-bold">{score(v.metrics)}</td>
-                          <td className="py-2 text-right text-zinc-400">{v.summary.n_samples?.toLocaleString() ?? "–"}</td>
-                          <td className="py-2 pl-6 text-zinc-500">{when(v.created_at)}</td>
-                          <td className="py-2 text-right">
-                            {!v.is_active && (
-                              <button type="button" onClick={() => activate(current.model.id, v.id)} disabled={busy !== null}
-                                className="h-8 px-3 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 disabled:opacity-50 text-[11px] font-bold inline-flex items-center gap-1.5">
-                                {busy === `activate:${v.id}` ? <Loader2 className="w-3 h-3 animate-spin" /> : v.version_no < current.model.versions[0].version_no ? <RotateCcw className="w-3 h-3" /> : <Rocket className="w-3 h-3" />}
-                                {v.version_no < current.model.versions[0].version_no ? "Roll back to this" : "Make live"}
-                              </button>
-                            )}
-                          </td>
+                <Panel title="Versions" flush description="Switching is instant and reversible. Predictions use the live version, and its decision policy goes with it.">
+                  <div className="overflow-x-auto">
+                    <table className={tableClass}>
+                      <caption className="sr-only">Versions of {current.model.name}, newest first</caption>
+                      <thead>
+                        <tr>
+                          <th className={thClass}>Version</th><th className={thClass}>Algorithm</th>
+                          <th className={`${thClass} text-right`}>Score</th><th className={`${thClass} text-right`}>Rows</th>
+                          <th className={thClass}>Trained</th><th className={thClass}><span className="sr-only">Actions</span></th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  <p className="text-[11px] text-zinc-500">Switching is instant and reversible. Predictions use the live version; its decision policy goes with it.</p>
-                </div>
+                      </thead>
+                      <tbody>
+                        {current.model.versions.map(v => (
+                          <tr key={v.id}>
+                            <td className={`${tdClass} font-semibold whitespace-nowrap`}>
+                              <span className="inline-flex items-center gap-1.5">
+                                v{v.version_no}
+                                {v.is_active && <Badge tone="good">Live</Badge>}
+                                {v.has_policy && <Badge tone="brand">Policy</Badge>}
+                              </span>
+                            </td>
+                            <td className={tdClass}>{algorithmName(v.model_name)}</td>
+                            <td className={`${tdClass} text-right`}>{score(v.metrics)}</td>
+                            <td className={`${tdClass} text-right`}>{v.summary.n_samples?.toLocaleString() ?? "–"}</td>
+                            <td className={`${tdClass} text-muted`}>{when(v.created_at)}</td>
+                            <td className={`${tdClass} text-right`}>
+                              {!v.is_active && (
+                                <Button variant="secondary" size="sm" loading={busy === `activate:${v.id}`} disabled={busy !== null}
+                                  onClick={() => activate(current.model.id, v.id)}>
+                                  {v.version_no < current.model.versions[0].version_no ? "Roll back to this" : "Make live"}
+                                </Button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </Panel>
 
-                {/* API keys */}
-                <div className="p-6 rounded-3xl border border-white/5 bg-white/[0.02] space-y-4">
-                  <div className="flex items-center gap-2 text-zinc-400"><KeyRound className="w-4 h-4" /><h3 className="text-xs font-black uppercase tracking-widest">API keys</h3></div>
-                  <p className="text-[11px] text-zinc-500">A key can only run predictions on this model. It can&apos;t train, delete or read anything else.</p>
+                <Panel title="API keys" description="A key can only run predictions on this model. It can’t train, delete or read anything else.">
+                  <div className="space-y-4">
+                    {keyForThisModel && (
+                      <Notice tone="warn">
+                        <p className="font-semibold mb-2">Copy your key now. It won&apos;t be shown again.</p>
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 min-w-0 truncate px-2 py-1.5 rounded bg-surface border border-line font-mono text-xs">{keyForThisModel}</code>
+                          <Button variant="secondary" size="sm" aria-label="Copy key"
+                            onClick={() => { navigator.clipboard.writeText(keyForThisModel).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => undefined); }}>
+                            {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                          </Button>
+                        </div>
+                      </Notice>
+                    )}
 
-                  {keyForThisModel && (
-                    <div className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 space-y-2" role="status">
-                      <p className="text-xs font-bold text-amber-200">Copy your key now. It won&apos;t be shown again.</p>
-                      <div className="flex items-center gap-2">
-                        <code className="flex-1 min-w-0 truncate p-2 rounded-lg bg-black/50 text-[11px] text-zinc-200">{keyForThisModel}</code>
-                        <button type="button" aria-label="Copy key"
-                          onClick={() => { navigator.clipboard.writeText(keyForThisModel).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => undefined); }}
-                          className="p-2 rounded-lg bg-white/10 hover:bg-white/20">{copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}</button>
-                      </div>
-                    </div>
-                  )}
+                    <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); createKey(current.model.id); }}>
+                      <input value={newKeyName} onChange={(e) => setNewKeyName(e.target.value)} maxLength={80} aria-label="Key name"
+                        placeholder="Key name, e.g. production" className={inputClass} />
+                      <Button type="submit" loading={busy === "key"} disabled={busy !== null}>Create key</Button>
+                    </form>
 
-                  <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); createKey(current.model.id); }}>
-                    <input value={newKeyName} onChange={(e) => setNewKeyName(e.target.value)} maxLength={80} aria-label="Key name"
-                      placeholder="Key name, e.g. production"
-                      className="flex-1 h-10 px-3 bg-white/[0.03] border border-white/10 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500" />
-                    <button type="submit" disabled={busy !== null}
-                      className="h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-xs font-black italic flex items-center gap-2">
-                      {busy === "key" && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Create key
-                    </button>
-                  </form>
-
-                  {current.keys.length === 0 ? (
-                    <p className="text-xs text-zinc-600">No keys yet.</p>
-                  ) : (
-                    <ul className="divide-y divide-white/5">
-                      {current.keys.map(k => (
-                        <li key={k.id} className="py-2 flex items-center justify-between gap-3 text-xs">
-                          <div className="min-w-0">
-                            <p className="font-bold truncate">{k.name}</p>
-                            <p className="text-zinc-500 tabular-nums">{k.prefix}… · created {when(k.created_at)} · last used {when(k.last_used_at)}</p>
-                          </div>
-                          <button type="button" onClick={() => revokeKey(k.id)} disabled={busy !== null}
-                            className="h-8 px-3 rounded-lg border border-white/10 hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50 text-[11px] font-bold">Revoke</button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  <pre className="p-4 rounded-xl bg-black/50 border border-white/5 text-[11px] text-zinc-300 overflow-x-auto">{curl}</pre>
-                </div>
+                    {current.keys.length === 0 ? (
+                      <p className="text-sm text-muted">No keys yet.</p>
+                    ) : (
+                      <ul className="divide-y divide-line">
+                        {current.keys.map(k => (
+                          <li key={k.id} className="py-2.5 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold truncate">{k.name}</p>
+                              <p className="text-xs text-muted">{k.prefix}…, created {when(k.created_at)}, last used {when(k.last_used_at)}</p>
+                            </div>
+                            <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => revokeKey(k.id)}>Revoke</Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <pre className="p-3.5 rounded-md bg-ink text-white/90 font-mono text-xs overflow-x-auto">{curl}</pre>
+                  </div>
+                </Panel>
               </>
             )}
-          </section>
+          </div>
         </div>
       )}
-    </div>
-  );
-}
-
-function Notice({ children }: { children: React.ReactNode }) {
-  return (
-    <div role="alert" className="p-4 rounded-xl border bg-red-500/10 border-red-500/20 text-red-300 text-xs font-medium flex gap-3">
-      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden />
-      <div>{children}</div>
-    </div>
+    </>
   );
 }

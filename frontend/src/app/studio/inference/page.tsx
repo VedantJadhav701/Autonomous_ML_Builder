@@ -1,190 +1,112 @@
 "use client";
 
-import { Zap, Search, Play, Loader2, Sparkles, AlertTriangle } from "lucide-react";
-import { useEffect, useState, useCallback } from "react";
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { useEffect, useState } from "react";
+import { Zap } from "lucide-react";
 import { useStudio } from "../StudioContext";
+import { apiFetch, errorMessage } from "@/lib/api";
+import { algorithmName, Button, ButtonLink, EmptyState, Field, inputClass, Loading, Notice, PageHeader, Panel } from "@/components/ui";
 
-import { apiFetch } from "@/lib/api";
-
-export default function InferencePage() {
-  const { health, selectedModelId } = useStudio();
+export default function PredictPage() {
+  const { selectedModelId } = useStudio();
   const modelQuery = selectedModelId ? `?model_id=${encodeURIComponent(selectedModelId)}` : "";
-  const [metadata, setMetadata] = useState<any>(null);
-  const [formData, setFormData] = useState<Record<string, any>>({});
-  const [prediction, setPrediction] = useState<any>(null);
-  const [loading, setLoading] = useState(false);
-  const [metadataLoading, setMetadataLoading] = useState(true);
 
-  const fetchMetadata = useCallback(async () => {
-    try {
-      const res = await apiFetch(`/metadata${modelQuery}`);
-      if (res.ok) {
-        const data = await res.json();
-        setMetadata(data);
-        if (data.available && data.features) {
-          const init: Record<string, any> = {};
-          Object.entries(data.features).forEach(([col, spec]: [string, any]) => {
-            init[col] = spec.sample ?? (spec.type === "number" ? 0 : "");
-          });
-          setFormData(init);
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setMetadataLoading(false);
-    }
-  }, [modelQuery]);
+  // Metadata is stored with the model it belongs to, so switching models never shows the old form.
+  const [loaded, setLoaded] = useState<{ query: string; meta: any; error: string | null } | null>(null);
+  const [formData, setFormData] = useState<Record<string, any>>({});
+  const [outcome, setOutcome] = useState<{ query: string; value?: unknown; error?: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    fetchMetadata();
-  }, [fetchMetadata]);
+    const ctrl = new AbortController();
+    apiFetch(`/metadata${modelQuery}`, { signal: ctrl.signal })
+      .then(async res => {
+        const data = await res.json().catch(() => null);
+        if (!res.ok && res.status !== 404) throw new Error(errorMessage(data, res.status, "Could not load the model"));
+        const init: Record<string, any> = {};
+        Object.entries(data?.features ?? {}).forEach(([col, spec]: [string, any]) => {
+          init[col] = spec.sample ?? (spec.type === "number" ? 0 : "");
+        });
+        setFormData(init);
+        setOutcome(null);
+        setLoaded({ query: modelQuery, meta: data, error: null });
+      })
+      .catch(e => {
+        if (!ctrl.signal.aborted) setLoaded({ query: modelQuery, meta: null, error: e instanceof Error ? e.message : "Could not load the model." });
+      });
+    return () => ctrl.abort();
+  }, [modelQuery]);
 
-  const handlePredict = async () => {
-    setLoading(true);
+  const current = loaded?.query === modelQuery ? loaded : null;
+  const meta = current?.meta;
+  const result = outcome?.query === modelQuery ? outcome : null;
+
+  const predict = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
     try {
       const res = await apiFetch(`/predict${modelQuery}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data: [formData] })
+        body: JSON.stringify({ data: [formData] }),
       });
-      if (res.ok) {
-        setPrediction(await res.json());
-      }
-    } catch (e) {
-      console.error(e);
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(errorMessage(body, res.status, "Prediction failed"));
+      setOutcome({ query: modelQuery, value: body.predictions?.[0] });
+    } catch (err) {
+      setOutcome({ query: modelQuery, error: err instanceof Error ? err.message : "Prediction failed." });
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
+  const shown = typeof result?.value === "number" && !Number.isInteger(result.value) ? result.value.toFixed(2) : String(result?.value ?? "");
+
   return (
-    <div className="space-y-8 animate-in fade-in duration-500">
-      <div className="space-y-1">
-        <h1 className="text-3xl font-black italic tracking-tight">Real-Time Inference</h1>
-        <p className="text-zinc-500 font-medium">Deploy your trained models for live predictions.</p>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        {/* Model Selector Sidebar */}
-        <div className="p-6 rounded-3xl border border-white/5 bg-white/[0.01] space-y-6">
-           <div className="relative">
-              <Search className="absolute left-3 top-2.5 w-4 h-4 text-zinc-600" />
-              <input 
-                placeholder="Search models..."
-                className="w-full h-10 pl-10 pr-4 bg-[#0a0a0a] border border-white/5 rounded-xl text-xs focus:ring-1 focus:ring-blue-500 outline-none"
-              />
-           </div>
-           
-           <div className="space-y-2">
-              {metadataLoading ? (
-                <div className="p-4 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-zinc-600" /></div>
-              ) : metadata?.available ? (
-                <div className="p-4 rounded-2xl bg-blue-600 text-white shadow-lg shadow-blue-600/20">
-                  <p className="text-xs font-black italic uppercase tracking-tighter">{metadata.model_name}</p>
-                  <p className="text-[10px] opacity-70 font-bold uppercase tracking-widest mt-1">{metadata.task_type} · Active</p>
-                </div>
-              ) : (
-                <div className="p-4 rounded-2xl border border-white/5 border-dashed flex flex-col items-center gap-2 text-center">
-                  <AlertTriangle className="w-4 h-4 text-zinc-700" />
-                  <p className="text-[10px] text-zinc-600 font-black uppercase">No Active Model</p>
-                </div>
-              )}
-           </div>
-        </div>
-
-        {/* Prediction Interface */}
-        <div className="lg:col-span-3 space-y-6">
-           {metadata?.available ? (
-             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {/* Form */}
-                <div className="p-8 rounded-[32px] border border-white/5 bg-white/[0.02] space-y-6">
-                   <div className="flex items-center gap-3 pb-4 border-b border-white/5">
-                      <Sparkles className="w-4 h-4 text-blue-500" />
-                      <h3 className="font-bold italic">Feature Input</h3>
-                   </div>
-                   <div className="grid grid-cols-1 gap-4 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
-                      {Object.entries(metadata.features).map(([col, spec]: [string, any]) => (
-                        <div key={col} className="space-y-1.5">
-                          <label className="text-[10px] font-black uppercase tracking-widest text-zinc-500">{col}</label>
-                          {spec.type === 'text' ? (
-                            <select 
-                              value={formData[col]}
-                              onChange={(e) => setFormData(p => ({ ...p, [col]: e.target.value }))}
-                              className="w-full h-10 px-4 bg-white/[0.03] border border-white/10 rounded-xl text-xs font-bold focus:ring-1 focus:ring-blue-500 outline-none"
-                            >
-                              {(spec.values || []).map((v: string) => <option key={v} value={v} className="bg-zinc-900">{v}</option>)}
-                            </select>
-                          ) : (
-                            <input 
-                              type="number"
-                              value={formData[col]}
-                              onChange={(e) => setFormData(p => ({ ...p, [col]: Number(e.target.value) }))}
-                              className="w-full h-10 px-4 bg-white/[0.03] border border-white/10 rounded-xl text-xs font-bold focus:ring-1 focus:ring-blue-500 outline-none"
-                            />
-                          )}
-                        </div>
-                      ))}
-                   </div>
-                   <button 
-                     onClick={handlePredict}
-                     disabled={loading}
-                     className="w-full h-12 bg-blue-600 text-white rounded-xl font-black italic hover:bg-blue-500 transition-all active:scale-95 flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20"
-                   >
-                     {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4 fill-current" />}
-                     {loading ? "Calculating..." : "Run Inference"}
-                   </button>
-                </div>
-
-                {/* Result */}
-                <div className="space-y-6">
-                   <div className="p-8 rounded-[32px] border border-white/5 bg-gradient-to-br from-blue-600/10 to-transparent flex flex-col items-center justify-center text-center min-h-[300px]">
-                      {prediction ? (
-                        <div className="space-y-4 animate-in zoom-in duration-500">
-                           <div className="text-[10px] font-black uppercase tracking-widest text-zinc-500">Prediction Result</div>
-                           <div className="text-6xl font-black italic tracking-tighter text-white">
-                             {metadata.task_type === 'classification' 
-                               ? (prediction.predictions?.[0] === 1 ? "Positive" : "Negative")
-                               : (prediction.predictions?.[0]?.toFixed(2))
-                             }
-                           </div>
-                           <div className="text-xs font-bold text-blue-400 italic">Confidence Score: High</div>
-                        </div>
+    <>
+      <PageHeader title="Predict" description="Try one case against the live version of a model. Pick a different model on the Models page." />
+      {!current ? <Loading />
+        : current.error ? <Notice tone="error">{current.error}</Notice>
+        : !meta?.available ? (
+          <EmptyState icon={<Zap className="w-7 h-7" />} title="No live model yet"
+            action={<ButtonLink href="/studio/train">Train a model</ButtonLink>}>
+            Once a model is trained you can score cases here or through the API.
+          </EmptyState>
+        ) : (
+          <div className="grid lg:grid-cols-3 gap-6 items-start">
+            <Panel className="lg:col-span-2" title="Case details" description={`${algorithmName(meta.model_name)}, ${meta.task_type}`}>
+              <form onSubmit={predict} className="space-y-4">
+                <div className="grid sm:grid-cols-2 gap-3">
+                  {Object.entries(meta.features).map(([col, spec]: [string, any]) => (
+                    <Field key={col} label={col} htmlFor={`f-${col}`}>
+                      {spec.type === "text" ? (
+                        <select id={`f-${col}`} value={formData[col] ?? ""} className={inputClass}
+                          onChange={(e) => setFormData(p => ({ ...p, [col]: e.target.value }))}>
+                          {(spec.values || []).map((v: string) => <option key={v} value={v}>{v}</option>)}
+                        </select>
                       ) : (
-                        <div className="space-y-4">
-                           <div className="w-16 h-16 rounded-full bg-white/5 flex items-center justify-center text-zinc-800 mx-auto">
-                              <Zap className="w-8 h-8" />
-                           </div>
-                           <p className="text-xs text-zinc-600 font-bold uppercase tracking-widest italic">Awaiting Request</p>
-                        </div>
+                        <input id={`f-${col}`} type="number" step="any" value={formData[col] ?? ""} className={inputClass}
+                          onChange={(e) => setFormData(p => ({ ...p, [col]: e.target.value === "" ? "" : Number(e.target.value) }))} />
                       )}
-                   </div>
-
-                   <div className="p-6 rounded-[24px] border border-white/5 bg-white/[0.01] flex items-center justify-between">
-                      <div className="space-y-1">
-                        <p className="text-[10px] font-black uppercase tracking-widest text-zinc-700">API Latency</p>
-                        <p className="text-xs font-black italic text-zinc-400">P95: 12ms</p>
-                      </div>
-                      <div className="text-right space-y-1">
-                        <p className="text-[10px] font-black uppercase tracking-widest text-zinc-700">Active Stage</p>
-                        <p className="text-xs font-black italic text-emerald-500">Production</p>
-                      </div>
-                   </div>
+                    </Field>
+                  ))}
                 </div>
-             </div>
-           ) : (
-             <div className="p-8 rounded-[32px] border border-white/5 bg-white/[0.02] min-h-[500px] flex flex-col items-center justify-center text-center space-y-6">
-                <div className="w-20 h-20 rounded-3xl bg-amber-600/10 flex items-center justify-center text-amber-500">
-                  <Zap className="w-10 h-10 fill-current" />
-                </div>
-                <div className="space-y-2">
-                  <h3 className="text-xl font-bold italic">Ready for live inference</h3>
-                  <p className="text-sm text-zinc-500 max-w-sm">Please train a production-grade model to begin running predictions.</p>
-                </div>
-             </div>
-           )}
-        </div>
-      </div>
-    </div>
+                <Button type="submit" loading={busy}>Predict</Button>
+              </form>
+            </Panel>
+            <Panel title="Prediction">
+              <div aria-live="polite">
+                {result?.error ? <Notice tone="error">{result.error}</Notice>
+                  : result ? (
+                    <>
+                      <p className="text-[13px] text-muted">{meta.target_col ?? "Predicted value"}</p>
+                      <p className="text-3xl font-semibold break-words">{shown}</p>
+                    </>
+                  ) : <p className="text-sm text-muted">Fill in the case and press Predict.</p>}
+              </div>
+            </Panel>
+          </div>
+        )}
+    </>
   );
 }

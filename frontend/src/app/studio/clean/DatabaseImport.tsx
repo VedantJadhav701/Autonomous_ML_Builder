@@ -1,19 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { Database, Loader2 } from "lucide-react";
+import { Database } from "lucide-react";
 import { apiFetch, errorMessage } from "@/lib/api";
+import { Button, inputClass, Notice, Panel } from "@/components/ui";
 
 interface TableInfo {
   schema: string;
   table: string;
   columns: { name: string; type: string }[];
 }
-
-const input =
-  "w-full h-11 px-4 bg-white/[0.03] border border-white/10 rounded-xl text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500";
-const button =
-  "h-11 px-6 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2";
 
 async function post(path: string, body: unknown) {
   const res = await apiFetch(path, {
@@ -88,69 +84,58 @@ export default function DatabaseImport({ onImport }: { onImport: (file: File, no
 
   if (!open) {
     return (
-      <button onClick={() => setOpen(true)}
-        className="self-start flex items-center gap-2 px-5 h-11 rounded-xl bg-white/5 border border-white/10 text-sm font-bold hover:bg-white/10">
-        <Database className="w-4 h-4" /> Import from a PostgreSQL database
-      </button>
+      <Button variant="secondary" onClick={() => setOpen(true)}>
+        <Database className="w-4 h-4" aria-hidden /> Import from a PostgreSQL database
+      </Button>
     );
   }
 
   return (
-    <div className="p-8 rounded-3xl border border-white/10 bg-white/[0.02] space-y-5">
-      <div className="space-y-1">
-        <h3 className="font-bold italic text-lg">Import from PostgreSQL</h3>
-        <p className="text-xs text-zinc-500">
-          Use a read-only database user. Your password is used for this request only and is never stored. The database
-          must be reachable from the internet.
-        </p>
-      </div>
-
-      <form onSubmit={connect} className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <input className={input} aria-label="Host" placeholder="Host (db.example.com)" value={conn.host} onChange={change("host")} required />
-        <input className={input} aria-label="Port" placeholder="Port" inputMode="numeric" value={conn.port} onChange={change("port")} />
-        <input className={input} aria-label="Database" placeholder="Database" value={conn.database} onChange={change("database")} required />
-        <input className={input} aria-label="User" placeholder="User" autoComplete="off" value={conn.user} onChange={change("user")} required />
-        <input className={input} aria-label="Password" placeholder="Password" type="password" autoComplete="new-password" value={conn.password} onChange={change("password")} />
-        <select className={input} aria-label="SSL mode" value={conn.sslmode} onChange={change("sslmode")}>
-          <option value="require" className="bg-zinc-900">Encrypted (require SSL)</option>
-          <option value="verify-full" className="bg-zinc-900">Encrypted and verified (verify-full)</option>
-          <option value="disable" className="bg-zinc-900">No encryption (not recommended)</option>
-        </select>
-        <button type="submit" disabled={busy} className={button}>
-          {busy && !tables && <Loader2 className="w-4 h-4 animate-spin" />} Connect
-        </button>
-        <button type="button" onClick={() => { setOpen(false); setError(null); }}
-          className="h-11 px-6 rounded-xl text-sm font-bold bg-white/5 hover:bg-white/10">
-          Cancel
-        </button>
-      </form>
-
-      {error && <div role="alert" className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs font-bold">{error}</div>}
-
-      {tables && current && (
-        <div className="space-y-4 pt-2 border-t border-white/5">
-          <select className={input} aria-label="Table" value={selected}
-            onChange={(e) => { setSelected(Number(e.target.value)); setSkipped([]); }}>
-            {tables.map((t, i) => (
-              <option key={`${t.schema}.${t.table}`} value={i} className="bg-zinc-900">
-                {t.schema}.{t.table} ({t.columns.length} columns)
-              </option>
-            ))}
+    <Panel className="w-full" title="Import from PostgreSQL"
+      description="Use a read-only database user. The password is used for this request only and never stored. The database must be reachable from the internet.">
+      <div className="space-y-4">
+        <form onSubmit={connect} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <input className={inputClass} aria-label="Host" placeholder="Host (db.example.com)" value={conn.host} onChange={change("host")} required />
+          <input className={inputClass} aria-label="Port" placeholder="Port" inputMode="numeric" value={conn.port} onChange={change("port")} />
+          <input className={inputClass} aria-label="Database" placeholder="Database" value={conn.database} onChange={change("database")} required />
+          <input className={inputClass} aria-label="User" placeholder="User" autoComplete="off" value={conn.user} onChange={change("user")} required />
+          <input className={inputClass} aria-label="Password" placeholder="Password" type="password" autoComplete="new-password" value={conn.password} onChange={change("password")} />
+          <select className={inputClass} aria-label="SSL mode" value={conn.sslmode} onChange={change("sslmode")}>
+            <option value="require">Encrypted (require SSL)</option>
+            <option value="verify-full">Encrypted and verified (verify-full)</option>
+            <option value="disable">No encryption (not recommended)</option>
           </select>
-          <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto">
-            {usable.map(c => (
-              <label key={c.name} className="flex items-center gap-2 px-3 h-8 rounded-lg bg-white/5 text-xs font-mono cursor-pointer">
-                <input type="checkbox" checked={!skipped.includes(c.name)}
-                  onChange={() => setSkipped(s => (s.includes(c.name) ? s.filter(x => x !== c.name) : [...s, c.name]))} />
-                {c.name} <span className="text-zinc-600">{c.type}</span>
-              </label>
-            ))}
+          <div className="flex gap-2 md:col-span-2">
+            <Button type="submit" loading={busy && !tables}>Connect</Button>
+            <Button variant="ghost" onClick={() => { setOpen(false); setError(null); }}>Cancel</Button>
           </div>
-          <button onClick={importTable} disabled={busy || chosen.length === 0} className={button}>
-            {busy && <Loader2 className="w-4 h-4 animate-spin" />} Import {chosen.length} column{chosen.length === 1 ? "" : "s"}
-          </button>
-        </div>
-      )}
-    </div>
+        </form>
+
+        {error && <Notice tone="error">{error}</Notice>}
+
+        {tables && current && (
+          <div className="space-y-3 pt-4 border-t border-line">
+            <select className={inputClass} aria-label="Table" value={selected}
+              onChange={(e) => { setSelected(Number(e.target.value)); setSkipped([]); }}>
+              {tables.map((t, i) => (
+                <option key={`${t.schema}.${t.table}`} value={i}>{t.schema}.{t.table} ({t.columns.length} columns)</option>
+              ))}
+            </select>
+            <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto">
+              {usable.map(c => (
+                <label key={c.name} className="flex items-center gap-2 px-2.5 h-8 rounded border border-line text-xs font-mono cursor-pointer">
+                  <input type="checkbox" className="accent-brand" checked={!skipped.includes(c.name)}
+                    onChange={() => setSkipped(s => (s.includes(c.name) ? s.filter(x => x !== c.name) : [...s, c.name]))} />
+                  {c.name} <span className="text-subtle">{c.type}</span>
+                </label>
+              ))}
+            </div>
+            <Button onClick={importTable} loading={busy} disabled={chosen.length === 0}>
+              Import {chosen.length} column{chosen.length === 1 ? "" : "s"}
+            </Button>
+          </div>
+        )}
+      </div>
+    </Panel>
   );
 }

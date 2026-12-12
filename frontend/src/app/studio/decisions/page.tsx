@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { Scale, AlertTriangle, CheckCircle2, Loader2, Rocket, Info, Copy, Check } from "lucide-react";
+import { Scale, Info, Copy, Check } from "lucide-react";
+import { Button, ButtonLink, EmptyState, Field, inputClass, Loading, Notice, PageHeader, Panel, Stat } from "@/components/ui";
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, ReferenceLine, ReferenceDot,
 } from "recharts";
@@ -195,8 +196,10 @@ export default function DecisionsPage() {
   if (!results) {
     return (
       <Shell>
-        <EmptyCard icon={<Scale className="w-8 h-8" />} title="No model yet"
-          text="Train a yes/no model first (for example loan default or churn). Then come back here to price every decision in money." />
+        <EmptyState icon={<Scale className="w-7 h-7" />} title="No model yet"
+          action={<ButtonLink href="/studio/train">Train a model</ButtonLink>}>
+          Train a yes/no model first, such as loan default or churn. Then price every decision here.
+        </EmptyState>
       </Shell>
     );
   }
@@ -207,117 +210,98 @@ export default function DecisionsPage() {
         : "The decision simulator is not available for this model.");
     return (
       <Shell>
-        <EmptyCard icon={<Info className="w-8 h-8" />} title="Decision simulator unavailable" text={reason} />
+        <EmptyState icon={<Info className="w-7 h-7" />} title="Decision simulator unavailable">{reason}</EmptyState>
       </Shell>
     );
   }
 
   return (
     <Shell>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* ── Business inputs ── */}
-        <section className="p-6 rounded-3xl border border-white/5 bg-white/[0.02] space-y-6">
-          <div className="space-y-2">
-            <label htmlFor="event" className="text-[10px] font-black uppercase tracking-widest text-zinc-500">
-              Outcome you want to catch
-            </label>
-            <select id="event" value={eventClass} onChange={e => setEventChoice(e.target.value)}
-              className="w-full h-12 px-4 bg-white/[0.03] border border-white/10 rounded-xl text-sm font-bold focus:ring-2 focus:ring-blue-500 outline-none">
-              {labels.map(l => <option key={l} value={l} className="bg-zinc-900">{results.target_col ?? "Target"} = {l}</option>)}
-            </select>
-            <p className="text-[11px] text-zinc-500">Cases the model flags as likely <b className="text-zinc-300">&quot;{eventClass}&quot;</b> get your action (reject, call, block…).</p>
-          </div>
-
-          <div className="space-y-2">
-            <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">Start from a template</p>
-            <div className="flex flex-wrap gap-2">
-              {PRESETS.map(p => (
-                <button key={p.name} type="button" title={p.hint} onClick={() => setInputs(p.values)}
-                  className="px-3 h-8 rounded-lg border border-white/10 bg-white/[0.03] text-xs font-bold text-zinc-300 hover:bg-white/10">
-                  {p.name}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            {FIELDS.map(f => (
-              <MoneyField key={f.key} id={f.key} label={f.label} help={f.help} value={inputs[f.key]}
-                onChange={v => setInputs(prev => ({ ...prev, [f.key]: v }))} />
-            ))}
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <MoneyField id="volume" label="Cases per month" help="How many cases you decide on each month."
-              value={inputs.volume} onChange={v => setInputs(prev => ({ ...prev, volume: v }))} />
-            <div className="space-y-1.5">
-              <label htmlFor="currency" className="text-[10px] font-black uppercase tracking-widest text-zinc-500">Currency</label>
-              <select id="currency" value={currency} onChange={e => setCurrency(e.target.value as Currency)}
-                className="w-full h-10 px-3 bg-white/[0.03] border border-white/10 rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500">
-                {(Object.keys(CURRENCIES) as Currency[]).map(c => <option key={c} value={c} className="bg-zinc-900">{CURRENCIES[c].label}</option>)}
+      <div className="grid xl:grid-cols-3 gap-6 items-start">
+        <Panel title="Your costs">
+          <div className="space-y-5">
+            <Field label="Outcome you want to catch" htmlFor="event"
+              hint={<>Cases flagged as likely <b className="text-ink">&quot;{eventClass}&quot;</b> get your action, such as reject, call or block.</>}>
+              <select id="event" value={eventClass} onChange={e => setEventChoice(e.target.value)} className={inputClass}>
+                {labels.map(l => <option key={l} value={l}>{results.target_col ?? "Target"} = {l}</option>)}
               </select>
+            </Field>
+
+            <div className="space-y-1.5">
+              <p className="text-[13px] font-semibold">Start from a template</p>
+              <div className="flex flex-wrap gap-2">
+                {PRESETS.map(p => (
+                  <Button key={p.name} variant="secondary" size="sm" title={p.hint} onClick={() => setInputs(p.values)}>{p.name}</Button>
+                ))}
+              </div>
             </div>
+
+            <div className="grid grid-cols-2 gap-3 items-end">
+              {FIELDS.map(f => (
+                <MoneyField key={f.key} id={f.key} label={f.label} help={f.help} value={inputs[f.key]}
+                  onChange={v => setInputs(prev => ({ ...prev, [f.key]: v }))} />
+              ))}
+              <MoneyField id="volume" label="Cases per month" help="How many cases you decide on each month."
+                value={inputs.volume} onChange={v => setInputs(prev => ({ ...prev, volume: v }))} />
+              <Field label="Currency" htmlFor="currency">
+                <select id="currency" value={currency} onChange={e => setCurrency(e.target.value as Currency)} className={inputClass}>
+                  {(Object.keys(CURRENCIES) as Currency[]).map(c => <option key={c} value={c}>{CURRENCIES[c].label}</option>)}
+                </select>
+              </Field>
+            </div>
+
+            {inputError && <Notice tone="error">{inputError}</Notice>}
           </div>
+        </Panel>
 
-          {inputError && <Notice tone="error">{inputError}</Notice>}
-        </section>
-
-        {/* ── Results ── */}
-        <section className="xl:col-span-2 space-y-6">
+        <div className="xl:col-span-2 space-y-5 min-w-0">
           {currentError && <Notice tone="error">{currentError}</Notice>}
-          {loading && !inputError && (
-            <div className="h-40 flex items-center justify-center gap-3 text-zinc-500 text-sm font-bold">
-              <Loader2 className="w-4 h-4 animate-spin" /> Pricing every threshold on held-out data…
-            </div>
-          )}
+          {loading && !inputError && <Loading label="Pricing every cut-off on held-out data…" />}
 
           {current && selected && noModel && (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <StatTile label="Monthly gain vs. no model" value={money.signed(current.uplift_per_period)}
-                  sub={`Best case: threshold chosen and scored on the same cases, vs. "${current.best_no_model_policy === "act_on_none" ? "flag nobody" : "flag everyone"}"`}
-                  emphasis={current.validated_uplift_per_period === null} />
-                <StatTile label="Validated monthly gain"
+              <div className="grid md:grid-cols-3 gap-4">
+                <Stat label="Monthly gain vs. no model" value={money.signed(current.uplift_per_period)}
+                  sub={`Best case: cut-off chosen and scored on the same cases, vs. "${current.best_no_model_policy === "act_on_none" ? "flag nobody" : "flag everyone"}"`}
+                  highlight={current.validated_uplift_per_period === null} />
+                <Stat label="Validated monthly gain"
                   value={current.validated_uplift_per_period === null ? "–" : money.signed(current.validated_uplift_per_period)}
-                  sub="Realistic: threshold picked on one half of the test data, scored on the other half"
-                  emphasis={current.validated_uplift_per_period !== null} />
-                <StatTile label="Monthly result, best threshold" value={money.f(current.optimal.value_per_period)}
-                  sub={`Threshold ${current.optimal.threshold?.toFixed(2)} · flags ${pct(current.optimal.flagged_rate)} of cases`} />
+                  sub="Realistic: cut-off picked on one half of the test data, scored on the other half"
+                  highlight={current.validated_uplift_per_period !== null} />
+                <Stat label="Monthly result at the best cut-off" value={money.f(current.optimal.value_per_period)}
+                  sub={`Cut-off ${current.optimal.threshold?.toFixed(2)}, flags ${pct(current.optimal.flagged_rate)} of cases`} />
               </div>
 
-              <div className="p-6 rounded-3xl border border-white/5 bg-white/[0.02] space-y-4">
-                <div className="flex items-baseline justify-between gap-4 flex-wrap">
-                  <h2 className="font-bold italic">Monthly result by threshold</h2>
-                  <p className="text-[11px] text-zinc-500">
-                    Based on {current.n_holdout} held-out cases ({current.n_events} were &quot;{eventClass}&quot;) the model never saw in training.
-                  </p>
-                </div>
-                <ValueChart sim={current} selectedIdx={selectedIdx} noModelValue={noModel.value_per_period}
-                  fmt={money.f} fmtCompact={money.compact} />
+              <Panel title="Monthly result by cut-off"
+                description={`Based on ${current.n_holdout} held-out cases (${current.n_events} were "${eventClass}") the model never saw in training.`}>
+                <div className="space-y-4">
+                  <ValueChart sim={current} selectedIdx={selectedIdx} noModelValue={noModel.value_per_period}
+                    fmt={money.f} fmtCompact={money.compact} />
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label htmlFor="threshold" className="text-[10px] font-black uppercase tracking-widest text-zinc-500">
-                      Flag when probability ≥ <span className="text-white">{selected.threshold?.toFixed(2)}</span>
-                    </label>
-                    {selectedIdx !== optimalIdx && (
-                      <button type="button" onClick={() => requestKey && setSelection({ key: requestKey, idx: optimalIdx })}
-                        className="text-[11px] font-bold text-blue-400 hover:text-blue-300">Reset to best</button>
-                    )}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="threshold" className="text-[13px] font-semibold">
+                        Flag when probability is at least {selected.threshold?.toFixed(2)}
+                      </label>
+                      {selectedIdx !== optimalIdx && (
+                        <button type="button" onClick={() => requestKey && setSelection({ key: requestKey, idx: optimalIdx })}
+                          className="text-xs font-semibold text-brand hover:underline cursor-pointer">Reset to best</button>
+                      )}
+                    </div>
+                    <input id="threshold" type="range" min={0} max={current.curve.length - 1} step={1} value={selectedIdx}
+                      onChange={e => requestKey && setSelection({ key: requestKey, idx: Number(e.target.value) })}
+                      className="w-full accent-brand" />
                   </div>
-                  <input id="threshold" type="range" min={0} max={current.curve.length - 1} step={1} value={selectedIdx}
-                    onChange={e => requestKey && setSelection({ key: requestKey, idx: Number(e.target.value) })}
-                    className="w-full accent-blue-500" />
-                </div>
 
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                  <MiniStat label="Monthly result" value={money.f(selected.value_per_period)} />
-                  <MiniStat label="Vs. no model" value={money.signed(selected.value_per_period - noModel.value_per_period)} />
-                  <MiniStat label="Cases flagged" value={pct(selected.flagged_rate)} />
-                  <MiniStat label={`"${eventClass}" caught`} value={pct(selected.recall)} />
+                  <dl className="grid grid-cols-2 md:grid-cols-4 gap-px bg-line border border-line rounded-md overflow-hidden">
+                    <MiniStat label="Monthly result" value={money.f(selected.value_per_period)} />
+                    <MiniStat label="Vs. no model" value={money.signed(selected.value_per_period - noModel.value_per_period)} />
+                    <MiniStat label="Cases flagged" value={pct(selected.flagged_rate)} />
+                    <MiniStat label={`"${eventClass}" caught`} value={pct(selected.recall)} />
+                  </dl>
+                  <OutcomeTable p={selected} volume={values?.volume ?? 0} n={current.n_holdout} eventClass={eventClass} />
                 </div>
-                <OutcomeTable p={selected} volume={values?.volume ?? 0} n={current.n_holdout} eventClass={eventClass} />
-              </div>
+              </Panel>
 
               {current.warnings.length > 0 && (
                 <Notice tone="warn">
@@ -325,36 +309,32 @@ export default function DecisionsPage() {
                 </Notice>
               )}
 
-              <div className="p-6 rounded-3xl border border-blue-500/20 bg-blue-600/[0.04] space-y-4">
-                <div className="flex items-center justify-between gap-4 flex-wrap">
-                  <div>
-                    <p className="font-bold italic">Make this the live decision policy</p>
-                    <p className="text-xs text-zinc-500">The <code className="text-zinc-300">/decide</code> API will return act or pass for each case at threshold {selected.threshold?.toFixed(2)}.</p>
-                  </div>
-                  <button type="button" onClick={applyPolicy} disabled={applyState?.status === "saving" || !!inputError}
-                    className="flex items-center gap-2 px-5 h-11 bg-blue-600 disabled:opacity-50 rounded-xl text-sm font-bold hover:bg-blue-500">
-                    {applyState?.status === "saving" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
-                    Apply policy
-                  </button>
+              <Panel title="Make this the live decision policy"
+                description={`The /decide API will return act or pass for each case at cut-off ${selected.threshold?.toFixed(2)}.`}
+                actions={
+                  <Button onClick={applyPolicy} loading={applyState?.status === "saving"} disabled={!!inputError}>Apply policy</Button>
+                }>
+                <div className="space-y-3">
+                  {!applyState && <p className="text-sm text-muted">Nothing changes until you apply it.</p>}
+                  {applyState?.status === "done" && (
+                    <>
+                      <Notice tone="ok">{applyState.message}</Notice>
+                      <div className="relative">
+                        <pre className="p-3.5 pr-12 rounded-md bg-ink text-white/90 font-mono text-xs overflow-x-auto">{curlExample}</pre>
+                        <button type="button" aria-label="Copy example request"
+                          onClick={() => { navigator.clipboard.writeText(curlExample).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => undefined); }}
+                          className="absolute top-2 right-2 p-2 rounded bg-white/10 text-white hover:bg-white/20 cursor-pointer">
+                          {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                  {applyState?.status === "error" && <Notice tone="error">{applyState.message}</Notice>}
                 </div>
-                {applyState?.status === "done" && (
-                  <div className="space-y-3">
-                    <Notice tone="ok">{applyState.message}</Notice>
-                    <div className="relative">
-                      <pre className="p-4 rounded-xl bg-black/50 border border-white/5 text-[11px] text-zinc-300 overflow-x-auto">{curlExample}</pre>
-                      <button type="button" aria-label="Copy example request"
-                        onClick={() => { navigator.clipboard.writeText(curlExample).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }, () => undefined); }}
-                        className="absolute top-2 right-2 p-2 rounded-lg bg-white/5 hover:bg-white/10">
-                        {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {applyState?.status === "error" && <Notice tone="error">{applyState.message}</Notice>}
-              </div>
+              </Panel>
             </>
           )}
-        </section>
+        </div>
       </div>
     </Shell>
   );
@@ -364,23 +344,10 @@ export default function DecisionsPage() {
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="space-y-8 animate-in fade-in duration-500 pb-24">
-      <div className="space-y-1">
-        <h1 className="text-3xl font-black italic tracking-tight">Decision Simulator</h1>
-        <p className="text-zinc-500 font-medium">Turn model scores into the policy that makes the most money, then make it live.</p>
-      </div>
+    <>
+      <PageHeader title="Decisions" description="Turn model scores into the policy that makes the most money, then make it live." />
       {children}
-    </div>
-  );
-}
-
-function EmptyCard({ icon, title, text }: { icon: React.ReactNode; title: string; text: string }) {
-  return (
-    <div className="p-16 rounded-[40px] border border-dashed border-white/10 bg-white/[0.01] flex flex-col items-center text-center space-y-4">
-      <div className="w-16 h-16 rounded-3xl bg-zinc-800/50 flex items-center justify-center text-zinc-500">{icon}</div>
-      <h3 className="text-xl font-bold italic">{title}</h3>
-      <p className="text-sm text-zinc-500 max-w-md">{text}</p>
-    </div>
+    </>
   );
 }
 
@@ -388,29 +355,18 @@ function MoneyField({ id, label, help, value, onChange }:
   { id: string; label: string; help: string; value: string; onChange: (v: string) => void }) {
   return (
     <div className="space-y-1.5">
-      <label htmlFor={id} title={help} className="text-[10px] font-black uppercase tracking-widest text-zinc-500 block truncate">{label}</label>
+      <label htmlFor={id} title={help} className="block text-[13px] font-semibold">{label}</label>
       <input id={id} type="number" inputMode="decimal" min={0} step="any" value={value} title={help}
-        onChange={e => onChange(e.target.value)}
-        className="w-full h-10 px-3 bg-white/[0.03] border border-white/10 rounded-lg text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500" />
-    </div>
-  );
-}
-
-function StatTile({ label, value, sub, emphasis = false }: { label: string; value: string; sub: string; emphasis?: boolean }) {
-  return (
-    <div className={`p-5 rounded-2xl border space-y-1 ${emphasis ? "border-blue-500/30 bg-blue-600/10" : "border-white/5 bg-white/[0.02]"}`}>
-      <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">{label}</p>
-      <p className="text-2xl font-black tracking-tight text-white tabular-nums">{value}</p>
-      <p className="text-[11px] text-zinc-500">{sub}</p>
+        onChange={e => onChange(e.target.value)} className={inputClass} />
     </div>
   );
 }
 
 function MiniStat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="p-3 rounded-xl bg-white/[0.03] border border-white/5">
-      <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500 truncate">{label}</p>
-      <p className="text-sm font-black text-white tabular-nums">{value}</p>
+    <div className="p-3 bg-surface">
+      <dt className="text-xs text-muted truncate">{label}</dt>
+      <dd className="text-[15px] font-semibold">{value}</dd>
     </div>
   );
 }
@@ -424,21 +380,21 @@ function OutcomeTable({ p, volume, n, eventClass }: { p: PolicyPoint; volume: nu
     [`"${eventClass}" missed`, p.fn],
   ];
   return (
-    <table className="w-full text-xs">
-      <caption className="sr-only">Expected outcomes per month at the selected threshold</caption>
+    <table className="w-full text-[13px]">
+      <caption className="sr-only">Expected outcomes per month at the selected cut-off</caption>
       <thead>
-        <tr className="text-zinc-500 text-left">
-          <th className="font-bold py-1">Outcome</th>
-          <th className="font-bold py-1 text-right">Per month (est.)</th>
-          <th className="font-bold py-1 text-right">In test data</th>
+        <tr className="text-muted text-left">
+          <th className="font-semibold py-1">Outcome</th>
+          <th className="font-semibold py-1 text-right">Per month (est.)</th>
+          <th className="font-semibold py-1 text-right">In test data</th>
         </tr>
       </thead>
-      <tbody className="tabular-nums">
+      <tbody>
         {rows.map(([name, c]) => (
-          <tr key={name} className="border-t border-white/5">
-            <td className="py-1.5 text-zinc-300">{name}</td>
-            <td className="py-1.5 text-right text-white font-bold">{scale(c)}</td>
-            <td className="py-1.5 text-right text-zinc-500">{c}</td>
+          <tr key={name} className="border-t border-line">
+            <td className="py-1.5">{name}</td>
+            <td className="py-1.5 text-right font-semibold">{scale(c)}</td>
+            <td className="py-1.5 text-right text-muted">{c}</td>
           </tr>
         ))}
       </tbody>
@@ -451,46 +407,29 @@ function ValueChart({ sim, selectedIdx, noModelValue, fmt, fmtCompact }: {
 }) {
   const data = sim.curve.map(p => ({ t: p.threshold ?? 0, value: p.value_per_period }));
   const sel = data[selectedIdx];
+  const axis = { fill: "#52616d", fontSize: 11 };
   return (
     <div className="h-64 w-full" role="img"
-      aria-label={`Monthly result by threshold. Best threshold ${sim.optimal.threshold?.toFixed(2)} gives ${fmt(sim.optimal.value_per_period)}.`}>
+      aria-label={`Monthly result by cut-off. Best cut-off ${sim.optimal.threshold?.toFixed(2)} gives ${fmt(sim.optimal.value_per_period)}.`}>
       <ResponsiveContainer>
         <LineChart data={data} margin={{ top: 16, right: 16, bottom: 8, left: 8 }}>
-          <CartesianGrid stroke="rgba(255,255,255,0.05)" vertical={false} />
+          <CartesianGrid stroke="#e8ecef" vertical={false} />
           <XAxis dataKey="t" type="number" domain={[0, 1]} ticks={[0, 0.2, 0.4, 0.6, 0.8, 1]}
-            stroke="#3f3f46" tick={{ fill: "#71717a", fontSize: 10 }} tickFormatter={(v: number) => v.toFixed(1)} />
-          <YAxis stroke="#3f3f46" tick={{ fill: "#71717a", fontSize: 10 }} width={64}
-            tickFormatter={(v: number) => fmtCompact(v)} />
-          <Tooltip
-            cursor={{ stroke: "#52525b", strokeWidth: 1 }}
-            contentStyle={{ backgroundColor: "#111", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 12, fontSize: 11 }}
-            labelStyle={{ color: "#a1a1aa" }} itemStyle={{ color: "#fafafa" }}
-            labelFormatter={(l) => `Threshold ${Number(l).toFixed(2)}`}
+            stroke="#c3ccd3" tick={axis} tickFormatter={(v: number) => v.toFixed(1)} />
+          <YAxis stroke="#c3ccd3" tick={axis} width={68} tickFormatter={(v: number) => fmtCompact(v)} />
+          <Tooltip cursor={{ stroke: "#6a7782", strokeWidth: 1 }}
+            contentStyle={{ background: "#fff", border: "1px solid #c3ccd3", borderRadius: 6, fontSize: 12 }}
+            labelFormatter={(l) => `Cut-off ${Number(l).toFixed(2)}`}
             formatter={(v) => [fmt(Number(v)), "Monthly result"]} />
-          <ReferenceLine y={noModelValue} stroke="#71717a" strokeDasharray="4 4"
-            label={{ value: "No model", position: "insideTopLeft", fill: "#a1a1aa", fontSize: 10 }} />
-          <ReferenceLine x={sim.optimal.threshold ?? 0} stroke="#71717a" strokeDasharray="4 4"
-            label={{ value: "Best", position: "top", fill: "#a1a1aa", fontSize: 10 }} />
-          <Line type="monotone" dataKey="value" stroke="#60a5fa" strokeWidth={2} dot={false}
-            activeDot={{ r: 4, fill: "#60a5fa", stroke: "#0a0a0a", strokeWidth: 2 }} isAnimationActive={false} />
-          {sel && <ReferenceDot x={sel.t} y={sel.value} r={5} fill="#60a5fa" stroke="#0a0a0a" strokeWidth={2} />}
+          <ReferenceLine y={noModelValue} stroke="#6a7782" strokeDasharray="4 4"
+            label={{ value: "No model", position: "insideTopLeft", ...axis }} />
+          <ReferenceLine x={sim.optimal.threshold ?? 0} stroke="#6a7782" strokeDasharray="4 4"
+            label={{ value: "Best", position: "top", ...axis }} />
+          <Line type="monotone" dataKey="value" stroke="#0b5c63" strokeWidth={2} dot={false}
+            activeDot={{ r: 4, fill: "#0b5c63", stroke: "#fff", strokeWidth: 2 }} isAnimationActive={false} />
+          {sel && <ReferenceDot x={sel.t} y={sel.value} r={5} fill="#0b5c63" stroke="#fff" strokeWidth={2} />}
         </LineChart>
       </ResponsiveContainer>
-    </div>
-  );
-}
-
-function Notice({ tone, children }: { tone: "error" | "warn" | "ok"; children: React.ReactNode }) {
-  const styles = {
-    error: "bg-red-500/10 border-red-500/20 text-red-300",
-    warn: "bg-amber-500/10 border-amber-500/20 text-amber-200",
-    ok: "bg-emerald-500/10 border-emerald-500/20 text-emerald-300",
-  }[tone];
-  const Icon = tone === "ok" ? CheckCircle2 : AlertTriangle;
-  return (
-    <div role={tone === "error" ? "alert" : "status"} className={`p-4 rounded-xl border text-xs font-medium flex gap-3 ${styles}`}>
-      <Icon className="w-4 h-4 shrink-0 mt-0.5" aria-hidden />
-      <div>{children}</div>
     </div>
   );
 }

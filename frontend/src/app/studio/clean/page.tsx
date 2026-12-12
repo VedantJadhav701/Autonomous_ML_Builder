@@ -4,7 +4,8 @@ import { apiFetch } from "@/lib/api";
 import { parseCsvHead } from "@/lib/csv";
 import DatabaseImport from "./DatabaseImport";
 
-import { Database, Upload, FileText, CheckCircle2 } from "lucide-react";
+import { Upload } from "lucide-react";
+import { Button, ButtonLink, Loading, Notice, PageHeader, Panel, tableClass, tdClass, thClass } from "@/components/ui";
 import { useStudio } from "../StudioContext";
 import { useState } from "react";
 
@@ -43,7 +44,7 @@ export default function CleanPage() {
         } else {
           setTargetCol(headers[headers.length - 1]);
         }
-      } catch (err) {
+      } catch {
         setTargetCol(headers[headers.length - 1]);
       } finally {
         setLoading(false);
@@ -109,88 +110,59 @@ export default function CleanPage() {
     processCSV(file);
   };
 
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const f = e.dataTransfer.files?.[0];
+    if (f) { setImportNote(null); processCSV(f); }
+  };
+
   return (
-    <div className="space-y-8 animate-in fade-in duration-500">
-      <div className="space-y-1">
-        <h1 className="text-3xl font-black italic tracking-tight">Clean Data</h1>
-        <p className="text-zinc-500 font-medium">Auto-profile, impute missing values, and handle cardinality.</p>
-      </div>
+    <>
+      <PageHeader title="Data" description="Add past cases, one row each, with a column that says how each one turned out."
+        actions={csvBytes && <ButtonLink href="/studio/train">Continue to training</ButtonLink>} />
 
-      <DatabaseImport onImport={(file, note) => { setImportNote(note); processCSV(file); }} />
-
-      <div className="grid grid-cols-1 gap-6">
-         <div className="relative p-12 rounded-[40px] border border-dashed border-white/10 bg-white/[0.01] flex flex-col items-center justify-center text-center space-y-6 min-h-[420px] overflow-hidden">
-            {csvBytes && (
-              <div className="absolute inset-0 bg-[#0a0a0a]/90 backdrop-blur-xl flex flex-col items-center justify-center space-y-4 animate-in fade-in duration-700 z-10">
-                 <CheckCircle2 className="w-16 h-16 text-blue-500" />
-                 <p className="text-xl font-bold italic">{csvBytes.name} Loaded</p>
-                 {importNote && <p className="text-xs text-zinc-400">{importNote}</p>}
-                 <button onClick={() => setCsvBytes(null)} className="px-6 h-10 bg-white/5 border border-white/5 rounded-xl text-xs font-black uppercase tracking-widest text-zinc-500 hover:text-white transition-colors">Replace File</button>
-              </div>
-            )}
-            
-            <div className="w-16 h-16 rounded-2xl bg-zinc-800 flex items-center justify-center text-zinc-500">
-              <Upload className="w-8 h-8" />
-            </div>
-            <div className="space-y-2">
-              <h3 className="text-xl font-bold italic">Drag & Drop Dataset</h3>
-              <p className="text-sm text-zinc-500 max-w-sm mx-auto">Supports CSV. We'll automatically handle encoding, scaling, and feature synthesis during profiling.</p>
-            </div>
-
-            <div className="flex flex-col items-center gap-4">
-              <label className="px-10 h-14 bg-blue-600 text-white rounded-2xl font-black italic hover:bg-blue-500 transition-all shadow-lg shadow-blue-600/20 active:scale-95 flex items-center gap-3 cursor-pointer">
-                <FileText className="w-5 h-5" />
-                {loading ? "Analyzing..." : "Select File"}
-                <input type="file" className="hidden" accept=".csv" onChange={handleFile} disabled={loading} />
-              </label>
-
-              <div className="flex items-center gap-4">
-                <div className="h-px w-8 bg-white/5" />
-                <span className="text-[10px] text-zinc-700 font-black uppercase tracking-widest">Or Try with Sample Data</span>
-                <div className="h-px w-8 bg-white/5" />
-              </div>
-
-              <div className="flex gap-3">
-                 <button 
-                   onClick={() => loadSample('churn')}
-                   className="px-4 py-2 rounded-xl bg-white/[0.03] border border-white/5 text-[10px] font-black uppercase tracking-widest text-zinc-500 hover:text-blue-500 hover:border-blue-500/30 transition-all"
-                 >
-                   Churn (Classify)
-                 </button>
-                 <button 
-                   onClick={() => loadSample('pricing')}
-                   className="px-4 py-2 rounded-xl bg-white/[0.03] border border-white/5 text-[10px] font-black uppercase tracking-widest text-zinc-500 hover:text-purple-500 hover:border-purple-500/30 transition-all"
-                 >
-                   Pricing (Regress)
-                 </button>
-              </div>
-            </div>
-            
-            <p className="text-[10px] text-zinc-800 font-black uppercase tracking-widest">Maximum file size: 5MB</p>
-         </div>
-
-         {csvRows.length > 0 && (
-           <div className="p-8 rounded-[32px] border border-white/5 bg-white/[0.02] space-y-4 overflow-hidden">
-             <p className="text-xs font-black uppercase tracking-widest text-zinc-600">Dataset Preview</p>
-             <div className="overflow-x-auto rounded-xl border border-white/5">
-                <table className="w-full text-left text-[11px] border-collapse">
-                  <thead className="bg-white/5 uppercase tracking-widest text-zinc-500 font-black">
-                    <tr>
-                      {csvHeaders.slice(0, 8).map(h => <th key={h} className="px-4 py-3">{h}</th>)}
+      {csvBytes ? (
+        <>
+          <Notice tone="ok">
+            <span className="font-semibold">{csvBytes.name} Loaded</span>
+            {importNote && <span className="block text-muted">{importNote}</span>}
+          </Notice>
+          <Panel title="Preview" description={`${csvHeaders.length} columns, first ${csvRows.length} rows`} flush
+            actions={<Button variant="secondary" size="sm" onClick={() => setCsvBytes(null)}>Replace data</Button>}>
+            <div className="overflow-x-auto">
+              <table className={tableClass}>
+                <thead><tr>{csvHeaders.map((h, i) => <th key={i} className={thClass}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {csvRows.map((row, i) => (
+                    <tr key={i}>
+                      {csvHeaders.map((h, j) => <td key={j} className={`${tdClass} whitespace-nowrap max-w-64 truncate`}>{row[h]}</td>)}
                     </tr>
-                  </thead>
-                  <tbody className="text-zinc-400 font-medium">
-                    {csvRows.map((row, i) => (
-                      <tr key={i} className="border-t border-white/5">
-                        {csvHeaders.slice(0, 8).map(h => <td key={h} className="px-4 py-3 truncate max-w-[150px]">{row[h]}</td>)}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-             </div>
-           </div>
-         )}
-      </div>
-    </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+        </>
+      ) : loading ? (
+        <Loading label="Reading your file…" />
+      ) : (
+        <>
+          <label onDragOver={(e) => e.preventDefault()} onDrop={onDrop}
+            className="flex flex-col items-center text-center px-6 py-14 rounded-lg border border-dashed border-line-strong bg-surface cursor-pointer hover:border-brand focus-within:border-brand">
+            <Upload className="w-7 h-7 text-brand mb-3" aria-hidden />
+            <span className="text-base font-semibold">Drop a CSV file here, or choose one</span>
+            <span className="text-sm text-muted mt-1">Up to 5 MB. The first row must hold the column names.</span>
+            <input type="file" accept=".csv" onChange={handleFile} className="sr-only" />
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-muted mr-1">No file handy? Try example data:</span>
+            <Button variant="ghost" size="sm" onClick={() => loadSample("churn")}>Customer churn</Button>
+            <Button variant="ghost" size="sm" onClick={() => loadSample("pricing")}>Option pricing</Button>
+          </div>
+        </>
+      )}
+
+      {!csvBytes && <DatabaseImport onImport={(file, note) => { setImportNote(note); processCSV(file); }} />}
+    </>
   );
 }

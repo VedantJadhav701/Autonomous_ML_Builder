@@ -1,28 +1,25 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { IBM_Plex_Sans } from "next/font/google";
+import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
 
-const inter = Inter({
+const plex = IBM_Plex_Sans({
   subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
   display: "swap",
+  variable: "--font-plex",
 });
 
 export const metadata: Metadata = {
-  title: "Autonomous ML Builder — Production ML Platform",
+  title: "AutoStack: decision models for lending and risk",
   description:
-    "Production-grade ML lifecycle system with drift detection, SHAP explainability, and adaptive pipeline design.",
+    "Upload past cases, get a tested model, and set the approval cut-off that makes the most money.",
 };
 
-import { Analytics } from "@vercel/analytics/next";
-
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={inter.className}>
-      <body className="bg-[#0a0a0a] text-white antialiased min-h-screen">
+    <html lang="en" className={plex.variable}>
+      <body className="min-h-screen font-sans antialiased">
         {children}
         <Analytics />
       </body>
