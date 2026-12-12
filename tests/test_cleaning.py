@@ -11,6 +11,7 @@ from src import cleaning
     ("1.2 lakh", 120000), ("2 Cr", None), ("2 crore", 20000000), ("12%", 12), ("(5,000)", -5000),
     ("-₹500", -500), ("Rs -500", -500), ("5,000/-", 5000), ("1e3", 1000), (".5", 0.5),
     ("12,34", None), ("1,2,3", None), ("abc", None), ("12 kg", None), ("nan", None), ("inf", None),
+    ("", None), ("   ", None), ("()", None), ("Rs.", None), ("₹", None), ("+", None), ("(Rs)", None),
 ])
 def test_numbers(text, value):
     assert cleaning.parse_number(text) == value

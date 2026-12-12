@@ -6,6 +6,8 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libgomp1 \
+    libgl1 \
+    libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements and install
@@ -16,6 +18,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY src/ src/
 COPY app/ app/
 COPY models/ models/
+
+# Fail the build, not a customer's upload, if OCR cannot run here (missing system library or model file).
+RUN python -c "import numpy as np; from rapidocr_onnxruntime import RapidOCR; RapidOCR()(np.full((64, 256, 3), 255, np.uint8))"
 
 # Persistent data (registry, uploads, trained models). Mount a volume at /data in production.
 ENV DATA_DIR=/data

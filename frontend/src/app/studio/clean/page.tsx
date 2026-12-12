@@ -3,9 +3,10 @@
 import { apiFetch, errorMessage } from "@/lib/api";
 import { parseCsvHead } from "@/lib/csv";
 import DatabaseImport from "./DatabaseImport";
+import DocumentReview, { type ExtractedDocument } from "./DocumentReview";
 
 import { Upload } from "lucide-react";
-import { Button, ButtonLink, Loading, Notice, PageHeader, Panel, tableClass, tdClass, thClass } from "@/components/ui";
+import { Button, ButtonLink, Field, inputClass, Loading, Notice, PageHeader, Panel, tableClass, tdClass, thClass } from "@/components/ui";
 import { useStudio } from "../StudioContext";
 import { useState } from "react";
 
@@ -19,16 +20,31 @@ export default function CleanPage() {
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileNotes, setFileNotes] = useState<string[]>([]);
 
-  // Every file goes to the engine first, which turns Excel, JSON or any CSV dialect into one standard CSV.
-  const processCSV = async (original: File) => {
+  const [review, setReview] = useState<ExtractedDocument | null>(null);
+  const [locked, setLocked] = useState<File | null>(null);  // a PDF waiting for its password
+  const [password, setPassword] = useState("");
+
+  // Every file goes to the engine first, which turns Excel, JSON, PDFs, photos or any CSV into one standard CSV.
+  // `reviewed` skips the review step for a table the user has already checked.
+  const processCSV = async (original: File, secret?: string, reviewed = false) => {
     setLoading(true);
     setFileError(null);
+    setReview(null);
+    setLocked(null);
     try {
       const upload = new FormData();
       upload.append("file", original);
+      if (secret) upload.append("password", secret);
       const converted = await apiFetch(`/ingest`, { method: "POST", body: upload });
       const table = await converted.json().catch(() => null);
+      if (converted.status === 422 && /\.pdf$/i.test(original.name)) setLocked(original);
       if (!converted.ok) throw new Error(errorMessage(table, converted.status, "Could not read the file"));
+      if (table.needs_review && !reviewed) {
+        const [columns, ...rows] = parseCsvHead(table.csv, Number.MAX_SAFE_INTEGER);
+        setReview({ name: original.name.replace(/\.[^.]+$/, ""), columns, rows, notes: table.notes ?? [], flags: table.flags ?? [] });
+        setPassword("");
+        return;
+      }
 
       const file = new File([table.csv], original.name.replace(/\.[^.]+$/, "") + ".csv", { type: "text/csv" });
       const records = parseCsvHead(table.csv, 6);
@@ -62,6 +78,7 @@ export default function CleanPage() {
     const f = e.target.files?.[0];
     setImportNote(null);
     if (f) processCSV(f);
+    e.target.value = "";  // so the same file can be chosen again
   };
 
   const loadSample = (type: 'churn' | 'pricing') => {
@@ -128,6 +145,16 @@ export default function CleanPage() {
 
       {fileError && <Notice tone="error">{fileError}</Notice>}
 
+      {locked && (
+        <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); processCSV(locked, password); }}>
+          <Field label="PDF password" htmlFor="pdf-password" hint="Used once to open the file. It is not saved.">
+            <input id="pdf-password" type="password" autoComplete="off" value={password} className={inputClass}
+              onChange={e => setPassword(e.target.value)} />
+          </Field>
+          <Button type="submit" disabled={!password}>Open PDF</Button>
+        </form>
+      )}
+
       {csvBytes ? (
         <>
           <Notice tone="ok">
@@ -152,15 +179,17 @@ export default function CleanPage() {
           </Panel>
         </>
       ) : loading ? (
-        <Loading label="Reading your file…" />
+        <Loading label="Reading your file… a scan can take a minute." />
+      ) : review ? (
+        <DocumentReview doc={review} onCancel={() => setReview(null)} onUse={file => processCSV(file, undefined, true)} />
       ) : (
         <>
           <label onDragOver={(e) => e.preventDefault()} onDrop={onDrop}
             className="flex flex-col items-center text-center px-6 py-14 rounded-lg border border-dashed border-line-strong bg-surface cursor-pointer hover:border-brand focus-within:border-brand">
             <Upload className="w-7 h-7 text-brand mb-3" aria-hidden />
-            <span className="text-base font-semibold">Drop a CSV, Excel or JSON file here, or choose one</span>
-            <span className="text-sm text-muted mt-1">Up to 5 MB. Columns need headings; messy values are cleaned and listed for you.</span>
-            <input type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.json,.jsonl,.ndjson" onChange={handleFile} className="sr-only" />
+            <span className="text-base font-semibold">Drop a spreadsheet, PDF or photo of a table here, or choose one</span>
+            <span className="text-sm text-muted mt-1">CSV, Excel or JSON up to 5 MB; PDF or photo up to 10 MB. You check anything read from a document.</span>
+            <input type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.json,.jsonl,.ndjson,.pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff" onChange={handleFile} className="sr-only" />
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-muted mr-1">No file handy? Try example data:</span>
@@ -170,7 +199,7 @@ export default function CleanPage() {
         </>
       )}
 
-      {!csvBytes && <DatabaseImport onImport={(file, note) => { setImportNote(note); processCSV(file); }} />}
+      {!csvBytes && !review && <DatabaseImport onImport={(file, note) => { setImportNote(note); processCSV(file); }} />}
     </>
   );
 }

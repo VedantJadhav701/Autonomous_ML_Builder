@@ -23,3 +23,10 @@ export function parseCsvHead(text: string, limit: number): string[][] {
   if (records.length < limit && (field !== "" || record.length)) records.push([...record, field]);
   return records;
 }
+
+/** Writes records back to CSV, quoting wherever a value needs it. */
+export function toCsv(records: string[][]): string {
+  return records
+    .map(r => r.map(v => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)).join(","))
+    .join("\n") + "\n";
+}

@@ -53,7 +53,7 @@ def parse_number(s: str) -> Optional[float]:
     negative = t.startswith("(") and t.endswith(")")  # accounting style
     if negative:
         t = t[1:-1].strip()
-    if t[:1] in "+-":
+    if t and t[0] in "+-":
         negative, t = negative != (t[0] == "-"), t[1:].strip()
     t = _PREFIX.sub("", t)
     if t[:1] == "-":

@@ -58,6 +58,23 @@ def _trim(row: List[str]) -> List[str]:
     return row
 
 
+def column_names(header: List[str], notes: List[str]) -> List[str]:
+    """Trimmed, non-empty, unique column names; every renaming is noted."""
+    names: List[str] = []
+    for i, raw in enumerate(header, start=1):
+        name = " ".join(raw.split())
+        if not name:
+            name = f"column_{i}"
+            notes.append(f"Column {i} had no heading and was named '{name}'.")
+        base, n = name, 2
+        while name in names:
+            name, n = f"{base}_{n}", n + 1
+        if name != base:
+            notes.append(f"Two columns were called '{base}'; the second is now '{name}'.")
+        names.append(name)
+    return names
+
+
 def _to_table(rows: List[List[str]], notes: List[str]) -> pd.DataFrame:
     """Finds the heading row, names the columns and checks that every data row fits."""
     rows = [_trim(r) for r in rows]
@@ -76,18 +93,7 @@ def _to_table(rows: List[List[str]], notes: List[str]) -> pd.DataFrame:
     if len(body) > MAX_ROWS:
         raise IngestError(f"The file has {len(body):,} rows; the limit is {MAX_ROWS:,}.")
 
-    names: List[str] = []
-    for i, raw in enumerate(header, start=1):
-        name = " ".join(raw.split()) or f"column_{i}"
-        if name != raw.strip() or not raw.strip():
-            if not raw.strip():
-                notes.append(f"Column {i} had no heading and was named '{name}'.")
-        base, n = name, 2
-        while name in names:
-            name, n = f"{base}_{n}", n + 1
-        if name != base:
-            notes.append(f"Two columns were called '{base}'; the second is now '{name}'.")
-        names.append(name)
+    names = column_names(header, notes)
 
     for i, r in enumerate(body, start=head + 2):
         if len(r) > width:

@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from app.schemas import (ActivateRequest, ApplyPolicyRequest, CreateKeyRequest, DecideResponse, DecisionItem,
                          DecisionParams, ExplainResponse, FeedbackRequest, PgConnectionModel, PgImportRequest,
                          PredictionRequest, PredictionResponse)
-from src import cleaning, ingest
+from src import cleaning, documents, ingest
 from src.auth import Principal, auth_mode, config_problems, require_principal, require_user
 from src.connectors.postgres import ConnectorError, PgConnection, import_table, list_tables
 from src.jobs import JobManager
@@ -50,6 +50,7 @@ def _int_env(name: str, default: int) -> int:
 
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 10 * 1024 * 1024  # scans are larger than the tables they contain
 MAX_ROWS_PER_REQUEST = 1000
 MAX_ACTIVE_JOBS_PER_OWNER = _int_env("MAX_ACTIVE_JOBS_PER_OWNER", 2)
 MAX_MODELS_PER_OWNER = _int_env("MAX_MODELS_PER_OWNER", 50)
@@ -258,11 +259,32 @@ def _as_csv(df: pd.DataFrame) -> bytes:
 
 
 @app.post("/ingest")
-async def ingest_file(file: UploadFile = File(...), user: Principal = Depends(require_user)):
-    """Converts CSV, Excel or JSON into the CSV the rest of the studio works with, with notes on what was done."""
-    df, notes = await _read_upload(file)
+async def ingest_file(file: UploadFile = File(...), password: Optional[str] = Form(None, max_length=200),
+                      user: Principal = Depends(require_user)):
+    """Converts CSV, Excel, JSON, PDF or a photo into the CSV the rest of the studio works with.
+
+    Tables read from a PDF or image come back with needs_review=true and the doubtful cells listed: they are not
+    meant to be used until a person has looked at them. Training endpoints do not accept documents directly.
+    """
+    name = (file.filename or "").lower()
+    if not name.endswith(documents.DOCUMENT_TYPES):
+        df, notes = await _read_upload(file)
+        return {"csv": _as_csv(df).decode("utf-8"), "rows": len(df), "columns": [str(c) for c in df.columns],
+                "notes": notes, "needs_review": False, "flags": []}
+
+    raw = await file.read(MAX_DOCUMENT_BYTES + 1)
+    if len(raw) > MAX_DOCUMENT_BYTES:
+        raise HTTPException(status_code=413, detail="File exceeds 10 MB limit.")
+    with _connector_slot(user.owner_id):  # reading a scan takes a while; one customer must not hog the server
+        try:
+            doc = await run_in_threadpool(documents.read_document, raw, name, password)
+        except documents.PasswordRequired as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except ingest.IngestError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    df = doc.table
     return {"csv": _as_csv(df).decode("utf-8"), "rows": len(df), "columns": [str(c) for c in df.columns],
-            "notes": notes}
+            "notes": doc.notes, "needs_review": True, "flags": doc.flags}
 
 
 @app.post("/analyze-csv")
@@ -313,7 +335,7 @@ def _connector_slot(owner_id: str):
     """An import can take a minute; stop one customer from tying up every worker."""
     with _connector_lock:
         if _connector_slots.get(owner_id, 0) >= MAX_CONNECTOR_REQUESTS_PER_OWNER:
-            raise HTTPException(status_code=429, detail="Database requests already running. Wait for one to finish.")
+            raise HTTPException(status_code=429, detail="Requests are already running. Wait for one to finish.")
         _connector_slots[owner_id] = _connector_slots.get(owner_id, 0) + 1
     try:
         yield
