@@ -79,7 +79,10 @@ export default function PredictPage() {
                 <div className="grid sm:grid-cols-2 gap-3">
                   {Object.entries(meta.features).map(([col, spec]: [string, any]) => (
                     <Field key={col} label={col} htmlFor={`f-${col}`}>
-                      {spec.type === "text" ? (
+                      {spec.type === "text" && !spec.values ? (
+                        <input id={`f-${col}`} type="text" value={formData[col] ?? ""} className={inputClass}
+                          onChange={(e) => setFormData(p => ({ ...p, [col]: e.target.value }))} />
+                      ) : spec.type === "text" ? (
                         <select id={`f-${col}`} value={formData[col] ?? ""} className={inputClass}
                           onChange={(e) => setFormData(p => ({ ...p, [col]: e.target.value }))}>
                           {(spec.values || []).map((v: string) => <option key={v} value={v}>{v}</option>)}

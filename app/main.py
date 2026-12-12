@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from app.schemas import (ActivateRequest, ApplyPolicyRequest, CreateKeyRequest, DecideResponse, DecisionItem,
                          DecisionParams, ExplainResponse, FeedbackRequest, PgConnectionModel, PgImportRequest,
                          PredictionRequest, PredictionResponse)
+from src import cleaning, ingest
 from src.auth import Principal, auth_mode, config_problems, require_principal, require_user
 from src.connectors.postgres import ConnectorError, PgConnection, import_table, list_tables
 from src.jobs import JobManager
@@ -170,6 +171,15 @@ def _check_rows(request: PredictionRequest) -> pd.DataFrame:
     return pd.DataFrame([item.model_dump() for item in request.data])
 
 
+def _model_input(loaded: LoadedModel, request: PredictionRequest) -> pd.DataFrame:
+    """Cleans prediction input exactly as the training data was cleaned. A value it cannot read is an error:
+    quietly treating it as missing would score the case on made-up information."""
+    try:
+        return cleaning.prepare(_check_rows(request), loaded.metadata.get("cleaning"), strict=True)
+    except cleaning.CleaningError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 def _model_summary(model: Dict[str, Any]) -> Dict[str, Any]:
     active = STORE.get_version(model["owner_id"], model["active_version_id"]) if model["active_version_id"] else None
     return {
@@ -223,25 +233,42 @@ def public_report(token: str):
     job = STORE.get_shared_result(token)
     if job is None or job["result"] is None:
         raise _not_found("This report link is invalid or was revoked.")
-    return job["result"]
+    # The cleaning report quotes values from the uploaded file, so it stays private.
+    return {k: v for k, v in job["result"].items() if k not in ("cleaning", "file_notes")}
 
 
 # ── training ─────────────────────────────────────────────────────────────────
 
-@app.post("/analyze-csv")
-async def analyze_csv(file: UploadFile = File(...), user: Principal = Depends(require_user)):
-    """Quickly scans a CSV to suggest the target column."""
-    if not (file.filename or "").lower().endswith(".csv"):
-        raise HTTPException(status_code=400, detail="Only CSV files are accepted.")
+async def _read_upload(file: UploadFile) -> Tuple[pd.DataFrame, list]:
+    """Any accepted file type -> (table of text cells, notes about how it was read)."""
     raw = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File exceeds 5 MB limit.")
     try:
-        df = pd.read_csv(io.BytesIO(raw), nrows=100)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Could not read the CSV: {e}")
-    if df.shape[1] == 0:
-        raise HTTPException(status_code=400, detail="The CSV has no columns.")
+        return await run_in_threadpool(ingest.read_table, raw, file.filename or "")
+    except ingest.IngestError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+def _as_csv(df: pd.DataFrame) -> bytes:
+    data = ingest.to_csv_bytes(df)
+    if len(data) > MAX_UPLOAD_BYTES:  # compressed formats can grow when unpacked
+        raise HTTPException(status_code=413, detail="As a table this file exceeds 5 MB. Upload fewer rows.")
+    return data
+
+
+@app.post("/ingest")
+async def ingest_file(file: UploadFile = File(...), user: Principal = Depends(require_user)):
+    """Converts CSV, Excel or JSON into the CSV the rest of the studio works with, with notes on what was done."""
+    df, notes = await _read_upload(file)
+    return {"csv": _as_csv(df).decode("utf-8"), "rows": len(df), "columns": [str(c) for c in df.columns],
+            "notes": notes}
+
+
+@app.post("/analyze-csv")
+async def analyze_csv(file: UploadFile = File(...), user: Principal = Depends(require_user)):
+    """Quickly scans an upload to suggest the target column."""
+    df, _ = await _read_upload(file)
     from src.data_profiler import DataProfiler
     return {"suggested_target": DataProfiler.suggest_target_column(df), "columns": [str(c) for c in df.columns]}
 
@@ -264,22 +291,15 @@ async def data_health(
     user: Principal = Depends(require_user),
 ):
     """Checks an upload for leakage and data-quality problems before any training happens."""
-    if not (file.filename or "").lower().endswith(".csv"):
-        raise HTTPException(status_code=400, detail="Only CSV files are accepted.")
     excluded = _parse_columns(exclude_columns)
-    raw = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="File exceeds 5 MB limit.")
-    if not raw.strip():
-        raise HTTPException(status_code=400, detail="The file is empty.")
-    try:
-        df = pd.read_csv(io.BytesIO(raw))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Could not read the CSV: {e}")
-    if df.shape[1] == 0:
-        raise HTTPException(status_code=400, detail="The CSV has no columns.")
+    df, notes = await _read_upload(file)
     from src.data_health import assess
-    return await run_in_threadpool(assess, df, target_column, excluded)
+
+    def check():
+        cleaned, _, changes = cleaning.fit(df)
+        return {**assess(cleaned, target_column, excluded), "cleaning": changes, "file_notes": notes}
+
+    return await run_in_threadpool(check)
 
 
 # ── database connectors ──────────────────────────────────────────────────────
@@ -343,15 +363,10 @@ async def start_training(
     user: Principal = Depends(require_user),
 ):
     """Queues a training run. With model_id it adds a new version to that model; otherwise it creates a model."""
-    if not (file.filename or "").lower().endswith(".csv"):
-        raise HTTPException(status_code=400, detail="Only CSV files are accepted.")
     if task_type not in ("auto", "classification", "regression"):
         raise HTTPException(status_code=400, detail="task_type must be auto, classification or regression.")
-    raw = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="File exceeds 5 MB limit.")
-    if not raw.strip():
-        raise HTTPException(status_code=400, detail="The file is empty.")
+    df, notes = await _read_upload(file)
+    raw = _as_csv(df)
 
     if model_id:
         _owned_model(user, model_id)
@@ -362,7 +377,8 @@ async def start_training(
 
     excluded = _parse_columns(exclude_columns)
     params = {"exclude_columns": excluded, "target_column": target_column, "task_type": task_type, "aggressive": aggressive.lower() == "true",
-              "model_id": model_id, "name": name, "activate": activate.lower() != "false", "filename": file.filename}
+              "model_id": model_id, "name": name, "activate": activate.lower() != "false", "filename": file.filename,
+              "file_notes": notes}
     job_id = STORE.create_job(user.owner_id, params, model_id=model_id)
     try:
         STORE.save_upload(job_id, raw)
@@ -515,7 +531,7 @@ def predict(request: PredictionRequest, model_id: Optional[str] = None,
             principal: Principal = Depends(require_principal)):
     model, version = _resolve_live(principal, model_id)
     loaded = _load(principal, version)
-    df = _check_rows(request)
+    df = _model_input(loaded, request)
     n = len(df)
     request_ids = (request.request_ids if request.request_ids and len(request.request_ids) == n
                    else [str(uuid.uuid4()) for _ in range(n)])
@@ -546,7 +562,7 @@ def explain(request: PredictionRequest, model_id: Optional[str] = None,
     loaded = _load(principal, version)
     if loaded.explainer is None:
         raise HTTPException(status_code=503, detail="This model has no explainer.")
-    df = _check_rows(request)
+    df = _model_input(loaded, request)
     input_data = [item.model_dump() for item in request.data]
     cache_key = (version["id"], hashlib.md5(json_lib.dumps(input_data, sort_keys=True, default=str).encode()).hexdigest())
     if cache_key in EXPLAIN_CACHE:
@@ -593,7 +609,13 @@ def feedback(request: FeedbackRequest, model_id: Optional[str] = None,
     model, version = _resolve_live(principal, model_id)
     loaded = _load(principal, version)
     _, _, perf = _monitors(loaded, model["task_type"])
-    out = perf.log_feedback(request.request_ids, request.truths)
+    truths = request.truths
+    spec = ((loaded.metadata.get("cleaning") or {}).get("columns") or {}).get(model["target_col"])
+    if spec:  # "yes " must count as "Yes", and "Rs. 5,000" as 5000
+        column = cleaning.apply(pd.DataFrame({model["target_col"]: truths}, dtype=object),
+                                {"columns": {model["target_col"]: spec}})[model["target_col"]]
+        truths = [raw if pd.isna(v) else (v.item() if hasattr(v, "item") else v) for raw, v in zip(truths, column)]
+    out = perf.log_feedback(request.request_ids, truths)
     return {"status": "Feedback logged.", **out}
 
 
@@ -705,7 +727,7 @@ def decide(request: PredictionRequest, model_id: Optional[str] = None,
     if not policy:
         raise HTTPException(status_code=409, detail="No decision policy set. Apply one in the Decisions studio first.")
     loaded = _load(principal, version)
-    df = _check_rows(request)
+    df = _model_input(loaded, request)
     try:
         proba = np.asarray(loaded.pipeline.predict_proba(df), dtype=float)
     except Exception as e:

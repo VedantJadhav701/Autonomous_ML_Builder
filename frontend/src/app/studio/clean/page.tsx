@@ -1,6 +1,6 @@
 "use client";
 
-import { apiFetch } from "@/lib/api";
+import { apiFetch, errorMessage } from "@/lib/api";
 import { parseCsvHead } from "@/lib/csv";
 import DatabaseImport from "./DatabaseImport";
 
@@ -16,41 +16,46 @@ export default function CleanPage() {
 
   const [importNote, setImportNote] = useState<string | null>(null);
 
-  const processCSV = async (file: File) => {
-    setLoading(true);
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-      const text = ev.target?.result as string;
-      const records = parseCsvHead(text, 6);
-      if (records.length < 2) { setLoading(false); return; }
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [fileNotes, setFileNotes] = useState<string[]>([]);
 
-      const headers = records[0].map(h => h.trim());
+  // Every file goes to the engine first, which turns Excel, JSON or any CSV dialect into one standard CSV.
+  const processCSV = async (original: File) => {
+    setLoading(true);
+    setFileError(null);
+    try {
+      const upload = new FormData();
+      upload.append("file", original);
+      const converted = await apiFetch(`/ingest`, { method: "POST", body: upload });
+      const table = await converted.json().catch(() => null);
+      if (!converted.ok) throw new Error(errorMessage(table, converted.status, "Could not read the file"));
+
+      const file = new File([table.csv], original.name.replace(/\.[^.]+$/, "") + ".csv", { type: "text/csv" });
+      const records = parseCsvHead(table.csv, 6);
+      const headers = records[0];
       const rows = records.slice(1).map(vals =>
         Object.fromEntries(headers.map((h, i) => [h, (vals[i] || "").trim()])));
 
+      setFileNotes(table.notes ?? []);
       setCsvHeaders(headers);
       setCsvRows(rows);
       setCsvBytes(file);
 
-      // Analyze
       const form = new FormData();
       form.append("file", file);
-      try {
-        const res = await apiFetch(`/analyze-csv`, { method: "POST", body: form });
-        const data = await res.json();
-        if (data.suggested_target) {
-          setSuggestedTarget(data.suggested_target);
-          setTargetCol(data.suggested_target);
-        } else {
-          setTargetCol(headers[headers.length - 1]);
-        }
-      } catch {
+      const res = await apiFetch(`/analyze-csv`, { method: "POST", body: form });
+      const data = await res.json().catch(() => null);
+      if (data?.suggested_target) {
+        setSuggestedTarget(data.suggested_target);
+        setTargetCol(data.suggested_target);
+      } else {
         setTargetCol(headers[headers.length - 1]);
-      } finally {
-        setLoading(false);
       }
-    };
-    reader.readAsText(file);
+    } catch (e) {
+      setFileError(e instanceof Error ? e.message : "Could not read the file.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -121,11 +126,14 @@ export default function CleanPage() {
       <PageHeader title="Data" description="Add past cases, one row each, with a column that says how each one turned out."
         actions={csvBytes && <ButtonLink href="/studio/train">Continue to training</ButtonLink>} />
 
+      {fileError && <Notice tone="error">{fileError}</Notice>}
+
       {csvBytes ? (
         <>
           <Notice tone="ok">
             <span className="font-semibold">{csvBytes.name} Loaded</span>
             {importNote && <span className="block text-muted">{importNote}</span>}
+            {fileNotes.map((n, i) => <span key={i} className="block text-muted">{n}</span>)}
           </Notice>
           <Panel title="Preview" description={`${csvHeaders.length} columns, first ${csvRows.length} rows`} flush
             actions={<Button variant="secondary" size="sm" onClick={() => setCsvBytes(null)}>Replace data</Button>}>
@@ -150,9 +158,9 @@ export default function CleanPage() {
           <label onDragOver={(e) => e.preventDefault()} onDrop={onDrop}
             className="flex flex-col items-center text-center px-6 py-14 rounded-lg border border-dashed border-line-strong bg-surface cursor-pointer hover:border-brand focus-within:border-brand">
             <Upload className="w-7 h-7 text-brand mb-3" aria-hidden />
-            <span className="text-base font-semibold">Drop a CSV file here, or choose one</span>
-            <span className="text-sm text-muted mt-1">Up to 5 MB. The first row must hold the column names.</span>
-            <input type="file" accept=".csv" onChange={handleFile} className="sr-only" />
+            <span className="text-base font-semibold">Drop a CSV, Excel or JSON file here, or choose one</span>
+            <span className="text-sm text-muted mt-1">Up to 5 MB. Columns need headings; messy values are cleaned and listed for you.</span>
+            <input type="file" accept=".csv,.tsv,.txt,.xlsx,.xlsm,.xls,.json,.jsonl,.ndjson" onChange={handleFile} className="sr-only" />
           </label>
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm text-muted mr-1">No file handy? Try example data:</span>

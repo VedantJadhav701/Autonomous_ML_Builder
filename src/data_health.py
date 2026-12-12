@@ -196,7 +196,8 @@ def assess(df: pd.DataFrame, target: str, exclude: Optional[List[str]] = None) -
                                      "Heavily incomplete columns are often filled in only after the outcome is known, "
                                      "or differ between training data and live data.", c))
         non_numeric = not pd.api.types.is_numeric_dtype(s) or pd.api.types.is_bool_dtype(s)
-        if n >= 50 and non_numeric and nun >= 0.9 * s.notna().sum() and s.notna().sum() > 0:
+        is_date = non_numeric and s.dropna().astype(str).str.fullmatch(r"\d{4}-\d{2}-\d{2}").all()
+        if n >= 50 and non_numeric and not is_date and nun >= 0.9 * s.notna().sum() and s.notna().sum() > 0:
             findings.append(_finding("identifier_column", "info", f"'{c}' looks like an ID",
                                      "Nearly every row has a different value. It identifies a row rather than "
                                      "describing it; it is ignored automatically.", c, [c]))

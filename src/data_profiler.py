@@ -1,3 +1,5 @@
+import re
+
 import pandas as pd
 import numpy as np
 from typing import Dict, List, Tuple, Any
@@ -35,38 +37,6 @@ class DataProfiler:
         
         # 3. Default to the last column (Standard ML practice)
         return df.columns[-1]
-
-    @staticmethod
-    def extract_datetime_features(df: pd.DataFrame, target_col: str) -> pd.DataFrame:
-        """
-        Detects date-like strings and extracts numeric features (Year, Month, Day, DayOfWeek).
-        """
-        for col in df.columns:
-            if col == target_col:
-                continue
-            
-            if df[col].dtype == object:
-                # Heuristic: try to parse as datetime if string looks like it contains dates
-                # (simple check: at least 30% of the data should be parseable)
-                sample = df[col].dropna().head(100)
-                if len(sample) == 0: continue
-                
-                try:
-                    # Attempt to convert to datetime
-                    dates = pd.to_datetime(df[col], errors='coerce')
-                    valid_ratio = dates.notna().sum() / len(df)
-                    
-                    if valid_ratio > 0.3:
-                        logger.info(f"Extracting temporal features from '{col}' (valid date ratio: {valid_ratio:.1%})")
-                        df[f"{col}_year"] = dates.dt.year.fillna(dates.dt.year.median() if not dates.dt.year.isna().all() else 0).astype(int)
-                        df[f"{col}_month"] = dates.dt.month.fillna(0).astype(int)
-                        df[f"{col}_day"] = dates.dt.day.fillna(0).astype(int)
-                        df[f"{col}_dow"] = dates.dt.dayofweek.fillna(0).astype(int)
-                        df = df.drop(columns=[col])
-                except Exception as e:
-                    logger.debug(f"Failed to parse '{col}' as datetime: {e}")
-        
-        return df
 
     @staticmethod
     def drop_bad_columns(df: pd.DataFrame, target_col: str) -> pd.DataFrame:
@@ -202,20 +172,15 @@ class DataProfiler:
         }
 
     @staticmethod
-    def profile_and_prepare(df: pd.DataFrame, target_col: str) -> Tuple[pd.DataFrame, pd.Series, Dict[str, List[str]], str]:
-        """Full pipeline: drop bad cols → memory optimize → profile → X/y split."""
-        # Step 0: Extract temporal features from dates
-        df = DataProfiler.extract_datetime_features(df, target_col)
+    def profile_and_prepare(df: pd.DataFrame, target_col: str) -> Tuple[pd.DataFrame, pd.Series, Dict[str, List[str]]]:
+        """Full pipeline: drop bad cols → memory optimize → profile → X/y split.
+
+        Expects cleaned data (src/cleaning.py). Rows without a result are left out: a missing result is never filled in.
+        """
+        df = df[df[target_col].notna()]
 
         # Step 1: drop useless columns
-        df = DataProfiler.drop_bad_columns(df, target_col)
-
-        # Step 2: fill NaNs in target with mode/median before splitting
-        if df[target_col].isna().any():
-            if pd.api.types.is_numeric_dtype(df[target_col]):
-                df[target_col] = df[target_col].fillna(df[target_col].median())
-            else:
-                df[target_col] = df[target_col].fillna(df[target_col].mode()[0])
+        df = DataProfiler.drop_bad_columns(df.copy(), target_col)
 
         # Step 3: memory optimize (features only, keep target pristine)
         target_series = df[target_col].copy()
@@ -230,12 +195,9 @@ class DataProfiler:
         if feature_layout["drop"]:
             df = df.drop(columns=feature_layout["drop"], errors="ignore")
 
-        # SAVE CLEAN DATA FOR DOWNLOAD
-        cleaned_csv = df.to_csv(index=False)
-
         y = df[target_col]
         X = df.drop(columns=[target_col])
-        return X, y, feature_layout, cleaned_csv
+        return X, y, feature_layout
 
     @staticmethod
     def build_feature_schema(df_raw: pd.DataFrame, target_col: str) -> Dict[str, Dict]:
@@ -250,7 +212,9 @@ class DataProfiler:
             series = df_raw[col].dropna()
             if len(series) == 0:
                 continue
-            if pd.api.types.is_numeric_dtype(series):
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(series.iloc[0])) and not pd.api.types.is_numeric_dtype(series):
+                schema[col] = {"type": "text", "values": None, "sample": str(series.iloc[0])}  # a date: free input
+            elif pd.api.types.is_numeric_dtype(series):
                 schema[col] = {
                     "type": "number",
                     "values": None,

@@ -18,6 +18,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from src import cleaning
 from src.data_health import assess
 from src.explain import SampledExplainer
 from src.monitoring.drift_detector import DriftDetector
@@ -138,7 +139,8 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
         # ── 1. Profile ───────────────────────────────────────────────────────
         on_stage(0)
         try:
-            df_raw = pd.read_csv(io.BytesIO(csv_bytes))
+            # Read every cell as text; src/cleaning.py decides what each column is, the same way for every source.
+            df_raw = pd.read_csv(io.BytesIO(csv_bytes), dtype=str, keep_default_na=False)
         except Exception as e:
             raise TrainingError(f"Could not read the CSV: {e}")
         if len(df_raw) > MAX_ROWS:
@@ -148,6 +150,7 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
 
         excluded = [c for c in dict.fromkeys(params.get("exclude_columns") or [])
                     if isinstance(c, str) and c in df_raw.columns and c != target_col]
+        df_raw, recipe, changes = cleaning.fit(df_raw)
         try:
             data_health = assess(df_raw, target_col, exclude=excluded)
         except Exception as ex:  # a diagnostic must never block training
@@ -156,7 +159,16 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
         if excluded:
             df_raw = df_raw.drop(columns=excluded)
 
-        raw_target = df_raw[target_col].dropna()
+        cleaned_csv = df_raw.to_csv(index=False)  # what the user downloads: every column and row, as cleaned
+        no_result = int(df_raw[target_col].isna().sum())
+        if no_result:
+            changes.append({"column": target_col, "count": no_result, "examples": [],
+                            "change": "Rows with no result were not used for training (nothing was filled in)"})
+            df_raw = df_raw[df_raw[target_col].notna()].reset_index(drop=True)
+
+        raw_target = df_raw[target_col]
+        if pd.api.types.is_float_dtype(raw_target) and len(raw_target) and (raw_target == raw_target.round()).all():
+            raw_target = df_raw[target_col] = raw_target.astype("int64")
         if len(raw_target) < 10:
             raise TrainingError("The target column has fewer than 10 non-empty values.")
         is_regression = detect_task(raw_target, task_hint)
@@ -167,7 +179,12 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
         logger.info(f"[{job_id[:8]}] task={task_type.upper()} unique={raw_target.nunique()}/{len(raw_target)}")
 
         feature_schema = DataProfiler.build_feature_schema(df_raw, target_col)
-        X, y, feature_layout, cleaned_csv = DataProfiler.profile_and_prepare(df_raw.copy(), target_col)
+        model_input = cleaning.expand_dates(df_raw, recipe)
+        X, y, feature_layout = DataProfiler.profile_and_prepare(model_input, target_col)
+        unused = [str(c) for c in model_input.columns if c != target_col and c not in X.columns]
+        changes += [{"column": c, "count": 0, "examples": [],
+                     "change": "Not used by the model: empty, never varies, an ID, or too many different text values"}
+                    for c in unused]
         n_samples, n_features = X.shape
         if n_features == 0:
             raise TrainingError("No usable features found after profiling. Check that the dataset has "
@@ -210,6 +227,8 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
         on_stage(4)
         eval_results = EvaluationEngine.evaluate_model(tuned, X_test, y_test)
         metrics, plots = eval_results["metrics"], eval_results["plots"]
+        if target_mapping and plots.get("type") == "confusion_matrix":  # show "No"/"Yes", not the encoded 0/1
+            plots["labels"] = [target_mapping.get(str(label), label) for label in plots["labels"]]
         explainer = EvaluationEngine.generate_shap_report(tuned, X_train, is_tree_model=is_tree)
         feature_importance = _feature_importance(tuned, explainer, X_train)
         decision_data, decision_reason, class_labels = build_decision_data(
@@ -228,6 +247,7 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
             "class_labels": class_labels,
             "model_id": model_id,
             "version_id": version_id,
+            "cleaning": recipe,
         }
         joblib.dump(tuned, vdir / "pipeline.joblib", compress=ARTIFACT_COMPRESSION)
         if explainer is not None:
@@ -260,6 +280,8 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
             "target_col": target_col,
             "excluded_columns": excluded,
             "data_health": data_health,
+            "cleaning": changes,
+            "file_notes": list(params.get("file_notes") or []),
             "suggestions": (EvaluationEngine.generate_failure_analysis(df_raw, target_col, metrics)
                             if aggressive and (metrics.get("F1_Score") or 1) < 0.85 and (metrics.get("R2_Score") or 1) < 0.85
                             else []),

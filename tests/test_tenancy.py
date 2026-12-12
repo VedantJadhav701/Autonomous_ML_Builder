@@ -198,7 +198,7 @@ def test_limits(client, main, train, datasets, alice, monkeypatch):
     big = b"a,b\n" + b"1,2\n" * (2 * 1024 * 1024)
     r = client.post("/train", files={"file": ("a.csv", big, "text/csv")}, data={"target_column": "a"}, headers=alice)
     assert r.status_code == 413
-    r = client.post("/train", files={"file": ("a.txt", b"a,b\n1,2\n", "text/plain")}, data={"target_column": "a"}, headers=alice)
+    r = client.post("/train", files={"file": ("a.docx", b"a,b\n1,2\n", "application/octet-stream")}, data={"target_column": "a"}, headers=alice)
     assert r.status_code == 400
     r = client.post("/train", files={"file": ("a.csv", b"  \n", "text/csv")}, data={"target_column": "a"}, headers=alice)
     assert r.status_code == 400

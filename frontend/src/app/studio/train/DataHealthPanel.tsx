@@ -5,6 +5,7 @@ import { AlertTriangle, Info, Loader2, ShieldAlert, Undo2 } from "lucide-react";
 import { apiFetch, errorMessage } from "@/lib/api";
 import { useStudio } from "../StudioContext";
 import { Button, Notice } from "@/components/ui";
+import { ChangeReport, type Change } from "@/components/change-report";
 
 interface Finding {
   id: string;
@@ -19,6 +20,7 @@ interface Report {
   usable_rows: number;
   findings: Finding[];
   suggested_exclusions: string[];
+  cleaning?: Change[];
 }
 
 const STYLE = {
@@ -74,6 +76,13 @@ export default function DataHealthPanel() {
       </div>
 
       {err && <Notice tone="warn">Couldn&apos;t check this file ({err}). You can still train.</Notice>}
+
+      {report && !!report.cleaning?.length && (
+        <details className="p-3.5 rounded-md border border-line bg-surface" open={report.cleaning.some(c => c.change.includes("ASSUMED"))}>
+          <summary className="text-[13px] font-semibold cursor-pointer">What we will change before training ({report.cleaning.length})</summary>
+          <div className="mt-2.5"><ChangeReport changes={report.cleaning} /></div>
+        </details>
+      )}
 
       {report && report.status === "ok" && report.findings.length === 0 && (
         <Notice tone="ok">No problems found in {report.usable_rows.toLocaleString()} usable rows.</Notice>

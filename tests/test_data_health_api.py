@@ -42,7 +42,7 @@ def test_bad_requests_are_rejected_cleanly(client, alice, leaky_csv):
     assert _post(client, leaky_csv, alice, target_column="default", exclude_columns="not json").status_code == 400
     assert _post(client, leaky_csv, alice, target_column="default", exclude_columns='{"a":1}').status_code == 400
     assert _post(client, leaky_csv, alice, target_column="default", exclude_columns="[1,2]").status_code == 400
-    r = client.post("/data-health", files={"file": ("d.txt", b"a,b\n1,2", "text/plain")}, data={"target_column": "b"}, headers=alice)
+    r = client.post("/data-health", files={"file": ("d.docx", b"a,b\n1,2", "application/octet-stream")}, data={"target_column": "b"}, headers=alice)
     assert r.status_code == 400
     r = client.post("/data-health", files={"file": ("d.csv", b"   ", "text/csv")}, data={"target_column": "b"}, headers=alice)
     assert r.status_code == 400

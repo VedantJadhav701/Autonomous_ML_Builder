@@ -1,4 +1,7 @@
-pandas>=2.0.0
+# Below 3: the server runs Python 3.10, which pandas 3 does not support. Keeps tests and production alike.
+pandas>=2.2,<3
+openpyxl>=3.1
+xlrd>=2.0
 numpy>=1.23.0
 scikit-learn>=1.2.0
 lightgbm>=4.0.0

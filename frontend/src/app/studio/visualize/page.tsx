@@ -7,6 +7,7 @@ import { useStudio } from "../StudioContext";
 import { apiFetch, downloadFile, errorMessage } from "@/lib/api";
 import { algorithmName, Badge, Button, ButtonLink, EmptyState, Notice, PageHeader, Panel } from "@/components/ui";
 import { ModelCharts, ModelScores } from "@/components/model-report";
+import { ChangeReport } from "@/components/change-report";
 
 export default function ResultsPage() {
   const { results, jobId } = useStudio();
@@ -95,6 +96,12 @@ export default function ResultsPage() {
           <ul className="list-disc pl-4 space-y-1.5 text-sm text-muted">
             {results.suggestions.map((s: string, i: number) => <li key={i}>{s}</li>)}
           </ul>
+        </Panel>
+      )}
+
+      {(results.cleaning?.length > 0 || results.file_notes?.length > 0) && (
+        <Panel title="What we changed in your data" description="The cleaned data download below includes these changes.">
+          <ChangeReport changes={results.cleaning} notes={results.file_notes} />
         </Panel>
       )}
 
