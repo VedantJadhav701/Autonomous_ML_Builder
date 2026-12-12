@@ -3,6 +3,9 @@ import numpy as np
 from sklearn.pipeline import Pipeline
 from sklearn.metrics import classification_report, roc_auc_score, f1_score, precision_score, recall_score
 import shap
+from sklearn.ensemble import StackingClassifier, StackingRegressor
+
+from src.explain import SampledExplainer
 import json
 from typing import Dict, Any, List
 from src.monitoring.logger import get_logger
@@ -107,6 +110,10 @@ class EvaluationEngine:
                 X_sample = X_transformed[idx] if isinstance(X_transformed, np.ndarray) else X_transformed.tocsr()[idx].toarray()
             else:
                 X_sample = X_transformed if isinstance(X_transformed, np.ndarray) else X_transformed.toarray()
+
+            # SHAP has no exact explainer for stacked ensembles; estimate from the whole model instead.
+            if isinstance(model, (StackingClassifier, StackingRegressor)):
+                return SampledExplainer(model, X_sample)
 
             logger.info("Extracting Explainer...")
             if is_tree_model:

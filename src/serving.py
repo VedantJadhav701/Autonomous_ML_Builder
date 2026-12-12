@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 import joblib
 import numpy as np
 
+from src.explain import SampledExplainer
 from src.store import Store
 
 
@@ -44,6 +45,8 @@ class ModelCache:
             vdir = self.store.version_dir(owner_id, version["model_id"], vid)
             pipeline = joblib.load(vdir / "pipeline.joblib")
             explainer = joblib.load(vdir / "explainer.joblib") if (vdir / "explainer.joblib").exists() else None
+            if isinstance(explainer, SampledExplainer):
+                explainer.bind(pipeline.named_steps["model"])
             metadata = json.loads((vdir / "metadata.json").read_text(encoding="utf-8"))
             loaded = LoadedModel(vid, version["model_id"], vdir, pipeline, explainer, metadata)
             self._items[vid] = loaded

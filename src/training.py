@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from src.data_health import assess
+from src.explain import SampledExplainer
 from src.monitoring.drift_detector import DriftDetector
 from src.monitoring.logger import get_logger
 from src.store import Store
@@ -286,7 +287,9 @@ def _feature_importance(pipeline, explainer, X_train) -> Dict[str, float]:
     try:
         pre = pipeline.named_steps["preprocessor"]
         feat_names = list(pre.get_feature_names_out())
-        X_tr = pre.transform(X_train.head(min(200, len(X_train))))
+        # Sampled explanations cost far more per row than tree or linear ones.
+        rows = 50 if isinstance(explainer, SampledExplainer) else 200
+        X_tr = pre.transform(X_train.head(min(rows, len(X_train))))
         if hasattr(X_tr, "toarray"):
             X_tr = X_tr.toarray()
         if explainer is None:
