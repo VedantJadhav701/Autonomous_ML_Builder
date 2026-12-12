@@ -99,6 +99,11 @@ queue and the local model cache are per-process.
 pip install -r requirements-dev.txt && pytest      # 100+ tests, including two-user isolation checks
 ```
 
+**Data health and database import.** Before training, the studio flags target leakage and data-quality
+problems and lets you leave columns out. On *Clean Data* you can also import a table from PostgreSQL: use a
+read-only database user; the password is used for that one request and never stored. Only publicly reachable
+databases are allowed unless `ALLOW_PRIVATE_DB_HOSTS=true`.
+
 **Calling a model from your own app:** create an API key on the *Models* page (it can only run predictions on
 that one model), then `POST /predict` with the header `X-API-Key: ask_...`. Models are versioned, and you can roll
 back from the same page.

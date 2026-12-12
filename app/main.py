@@ -10,9 +10,10 @@ import io
 from starlette.concurrency import run_in_threadpool
 import json as json_lib
 import os
+import threading
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -24,8 +25,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from app.schemas import (ActivateRequest, ApplyPolicyRequest, CreateKeyRequest, DecideResponse, DecisionItem,
-                         DecisionParams, ExplainResponse, FeedbackRequest, PredictionRequest, PredictionResponse)
+                         DecisionParams, ExplainResponse, FeedbackRequest, PgConnectionModel, PgImportRequest,
+                         PredictionRequest, PredictionResponse)
 from src.auth import Principal, auth_mode, config_problems, require_principal, require_user
+from src.connectors.postgres import ConnectorError, PgConnection, import_table, list_tables
 from src.jobs import JobManager
 from src.monitoring.alerting import AlertManager
 from src.monitoring.drift_detector import DriftDetector
@@ -33,7 +36,7 @@ from src.monitoring.logger import get_logger
 from src.monitoring.performance import PerformanceTracker
 from src.serving import LoadedModel, ModelCache, load_holdout
 from src.store import Store
-from src.training import TOTAL_STEPS, run_training
+from src.training import MAX_ROWS, TOTAL_STEPS, run_training
 
 logger = get_logger(__name__)
 
@@ -99,7 +102,10 @@ def _json_safe(obj):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request, exc: RequestValidationError):
     # FastAPI's default handler echoes the bad input back; an inf/nan input would make it crash with a 500.
-    return JSONResponse(status_code=422, content={"detail": _json_safe(jsonable_encoder(exc.errors()))})
+    errors = exc.errors()
+    if request.url.path.startswith("/connectors/"):  # never echo anything that may contain a database password
+        errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in errors]
+    return JSONResponse(status_code=422, content={"detail": _json_safe(jsonable_encoder(errors))})
 
 
 def _not_found(what: str = "Not found.") -> HTTPException:
@@ -274,6 +280,54 @@ async def data_health(
         raise HTTPException(status_code=400, detail="The CSV has no columns.")
     from src.data_health import assess
     return await run_in_threadpool(assess, df, target_column, excluded)
+
+
+# ── database connectors ──────────────────────────────────────────────────────
+MAX_CONNECTOR_REQUESTS_PER_OWNER = 2
+_connector_slots: Dict[str, int] = {}
+_connector_lock = threading.Lock()
+
+
+@contextmanager
+def _connector_slot(owner_id: str):
+    """An import can take a minute; stop one customer from tying up every worker."""
+    with _connector_lock:
+        if _connector_slots.get(owner_id, 0) >= MAX_CONNECTOR_REQUESTS_PER_OWNER:
+            raise HTTPException(status_code=429, detail="Database requests already running. Wait for one to finish.")
+        _connector_slots[owner_id] = _connector_slots.get(owner_id, 0) + 1
+    try:
+        yield
+    finally:
+        with _connector_lock:
+            _connector_slots[owner_id] -= 1
+
+
+def _pg_connection(m: PgConnectionModel) -> PgConnection:
+    return PgConnection(host=m.host, port=m.port, database=m.database, user=m.user,
+                        password=m.password.get_secret_value(), sslmode=m.sslmode)
+
+
+@app.post("/connectors/postgres/tables")
+def pg_tables(body: PgConnectionModel, user: Principal = Depends(require_user)):
+    """Lists the tables and columns the given database user can read."""
+    with _connector_slot(user.owner_id):
+        try:
+            return {"tables": list_tables(_pg_connection(body))}
+        except ConnectorError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/connectors/postgres/import")
+def pg_import(body: PgImportRequest, user: Principal = Depends(require_user)):
+    """Returns a table (or a random sample of it) as CSV, ready for data health and training."""
+    with _connector_slot(user.owner_id):
+        try:
+            r = import_table(_pg_connection(body.connection), body.table_schema, body.table, body.columns,
+                             max_rows=MAX_ROWS, max_bytes=MAX_UPLOAD_BYTES)
+        except ConnectorError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    logger.info(f"Imported {r['rows']} of {r['total_rows']} rows from a database for one user")
+    return r
 
 
 @app.post("/train")

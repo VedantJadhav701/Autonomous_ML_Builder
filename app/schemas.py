@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from typing import Dict, Any, List, Optional
 
 class PredictionInput(BaseModel):
@@ -29,7 +29,6 @@ class FeedbackRequest(BaseModel):
 
 
 # ── Decision engine ──────────────────────────────────────────────────────────
-from pydantic import Field
 
 _MONEY = dict(ge=0, le=1e12, allow_inf_nan=False)
 
@@ -71,3 +70,20 @@ class ActivateRequest(BaseModel):
 
 class CreateKeyRequest(BaseModel):
     name: str = Field(default="API key", min_length=1, max_length=80)
+
+
+class PgConnectionModel(BaseModel):
+    """Database credentials for one request only. Never stored or logged."""
+    host: str = Field(min_length=1, max_length=253)
+    port: int = Field(default=5432, ge=1, le=65535)
+    database: str = Field(min_length=1, max_length=128)
+    user: str = Field(min_length=1, max_length=128)
+    password: SecretStr = SecretStr("")
+    sslmode: str = "require"
+
+
+class PgImportRequest(BaseModel):
+    connection: PgConnectionModel
+    table_schema: str = Field(min_length=1, max_length=128)
+    table: str = Field(min_length=1, max_length=128)
+    columns: Optional[List[str]] = Field(default=None, max_length=500)

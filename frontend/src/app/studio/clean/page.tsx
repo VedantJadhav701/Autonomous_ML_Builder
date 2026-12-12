@@ -1,6 +1,8 @@
 "use client";
 
 import { apiFetch } from "@/lib/api";
+import { parseCsvHead } from "@/lib/csv";
+import DatabaseImport from "./DatabaseImport";
 
 import { Database, Upload, FileText, CheckCircle2 } from "lucide-react";
 import { useStudio } from "../StudioContext";
@@ -11,19 +13,19 @@ export default function CleanPage() {
   const { csvBytes, setCsvBytes, csvHeaders, setCsvHeaders, csvRows, setCsvRows, setTargetCol, setSuggestedTarget } = useStudio();
   const [loading, setLoading] = useState(false);
 
+  const [importNote, setImportNote] = useState<string | null>(null);
+
   const processCSV = async (file: File) => {
     setLoading(true);
     const reader = new FileReader();
     reader.onload = async (ev) => {
       const text = ev.target?.result as string;
-      const lines = text.split(/\r?\n/).filter(l => l.trim());
-      if (lines.length < 2) return;
-      
-      const headers = lines[0].split(",").map(h => h.trim().replace(/"|'/g, ""));
-      const rows = lines.slice(1, 6).map(line => {
-        const vals = line.split(",");
-        return Object.fromEntries(headers.map((h, i) => [h, (vals[i] || "").trim().replace(/"|'/g, "")]));
-      });
+      const records = parseCsvHead(text, 6);
+      if (records.length < 2) { setLoading(false); return; }
+
+      const headers = records[0].map(h => h.trim());
+      const rows = records.slice(1).map(vals =>
+        Object.fromEntries(headers.map((h, i) => [h, (vals[i] || "").trim()])));
 
       setCsvHeaders(headers);
       setCsvRows(rows);
@@ -52,6 +54,7 @@ export default function CleanPage() {
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
+    setImportNote(null);
     if (f) processCSV(f);
   };
 
@@ -102,6 +105,7 @@ export default function CleanPage() {
     
     const blob = new Blob([csvData], { type: 'text/csv' });
     const file = new File([blob], `${type}_sample.csv`, { type: 'text/csv' });
+    setImportNote(null);
     processCSV(file);
   };
 
@@ -112,12 +116,15 @@ export default function CleanPage() {
         <p className="text-zinc-500 font-medium">Auto-profile, impute missing values, and handle cardinality.</p>
       </div>
 
+      <DatabaseImport onImport={(file, note) => { setImportNote(note); processCSV(file); }} />
+
       <div className="grid grid-cols-1 gap-6">
          <div className="relative p-12 rounded-[40px] border border-dashed border-white/10 bg-white/[0.01] flex flex-col items-center justify-center text-center space-y-6 min-h-[420px] overflow-hidden">
             {csvBytes && (
               <div className="absolute inset-0 bg-[#0a0a0a]/90 backdrop-blur-xl flex flex-col items-center justify-center space-y-4 animate-in fade-in duration-700 z-10">
                  <CheckCircle2 className="w-16 h-16 text-blue-500" />
                  <p className="text-xl font-bold italic">{csvBytes.name} Loaded</p>
+                 {importNote && <p className="text-xs text-zinc-400">{importNote}</p>}
                  <button onClick={() => setCsvBytes(null)} className="px-6 h-10 bg-white/5 border border-white/5 rounded-xl text-xs font-black uppercase tracking-widest text-zinc-500 hover:text-white transition-colors">Replace File</button>
               </div>
             )}
