@@ -35,6 +35,9 @@ STAGE_LABELS = [
 ]
 TOTAL_STEPS = len(STAGE_LABELS)
 MAX_ROWS = 50_000
+# Forests saved uncompressed reach tens of MB on ~10k rows; hosted buckets often cap objects at 50 MB.
+# zlib level 3 shrinks them several times over and joblib.load detects it, so old files still load.
+ARTIFACT_COMPRESSION = 3
 
 
 class TrainingError(ValueError):
@@ -225,9 +228,9 @@ def run_training(store: Store, job_id: str, owner_id: str, csv_bytes: bytes, par
             "model_id": model_id,
             "version_id": version_id,
         }
-        joblib.dump(tuned, vdir / "pipeline.joblib")
+        joblib.dump(tuned, vdir / "pipeline.joblib", compress=ARTIFACT_COMPRESSION)
         if explainer is not None:
-            joblib.dump(explainer, vdir / "explainer.joblib")
+            joblib.dump(explainer, vdir / "explainer.joblib", compress=ARTIFACT_COMPRESSION)
         (vdir / "metadata.json").write_text(json.dumps(metadata, default=json_default), encoding="utf-8")
         (vdir / "cleaned.csv").write_text(cleaned_csv, encoding="utf-8")
         if decision_data is not None:

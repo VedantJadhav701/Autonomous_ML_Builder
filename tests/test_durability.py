@@ -6,7 +6,9 @@ everything customers created must still be there and still serve predictions.
 """
 import json
 import uuid
+from pathlib import Path
 
+import joblib
 import numpy as np
 import pandas as pd
 import pytest
@@ -159,3 +161,14 @@ def test_queued_upload_survives_a_rebuilt_server(server_a, tmp_path, durable_par
 def test_health_reports_storage_mode(server_a):
     assert server_a.durable is True
     assert Store(server_a.data_dir / "plain").durable is False
+
+
+def test_model_files_are_stored_compressed(server_a, durable_parts):
+    """Hosted buckets cap object size (50 MB on Supabase free), so artifacts must not be saved raw."""
+    _train(server_a)
+    stored = list(Path(server_a.data_dir).rglob("pipeline.joblib"))
+    stored += list(Path(server_a.data_dir).rglob("explainer.joblib"))
+    assert stored
+    for f in stored:
+        assert f.read_bytes()[:1] == b"\x78", f"{f.name} is not zlib-compressed"
+        assert joblib.load(f) is not None
